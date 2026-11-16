@@ -1,0 +1,20 @@
+# Ambiente virtual e cache Python
+.venv/
+__pycache__/
+*.py[cod]
+*$py.class
+
+# Chaves de API e configurações locais
+.env
+data/llm_settings.json
+
+# Dados de runtime, memórias pessoais, logs e caches
+data/*.json
+data/*.npz
+data/*.log
+data/*.py
+data/art_cache/
+data/backup/
+
+# Manter apenas o ícone da aplicação
+!data/alicia-icon.png

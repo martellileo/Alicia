@@ -24,9 +24,26 @@ from __future__ import annotations
 from dataclasses import dataclass
 import math
 import random
+import time
 from typing import Callable
 
 import cairo
+
+from alicia.ui.customization import (
+    BADGE_COLORS,
+    BODY_THEMES,
+    AppearanceConfig,
+    draw_cold_shiver,
+    draw_costume_back,
+    draw_costume_front,
+    draw_focus_indicator,
+    draw_glasses,
+    draw_mini_fan,
+    draw_music_note,
+    draw_sparkles,
+    draw_sweat_drop,
+    load_appearance,
+)
 
 TAU = math.tau
 
@@ -35,6 +52,7 @@ ACCENT_IDLE = (0.23, 0.51, 0.96)    # azul do selo (referência)
 ACCENT_THINK = (0.42, 0.45, 0.98)   # azul-índigo enquanto pensa
 ACCENT_HAPPY = (0.96, 0.47, 0.64)   # rosa suave no carinho
 ACCENT_BONK = (0.98, 0.63, 0.28)    # laranja suave no bonk
+ACCENT_ANGRY = (0.92, 0.24, 0.24)   # vermelho quando fica brava
 EYE_COLOR = (0.05, 0.06, 0.08)
 BLUSH_COLOR = (1.0, 0.56, 0.66)
 PANEL_BG = (0.067, 0.075, 0.106)    # mesma cor do painel (anel "recortado" do selo)
@@ -100,7 +118,8 @@ EXPRESSIONS: dict[str, Expression] = {
     "thinking": Expression(eye_open=0.88, accent=ACCENT_THINK, thinking=True),
     "alert": Expression(eye_open=1.12, squash=0.03, gaze=(0.0, -0.25)),
     "cuddle": Expression(eyes="happy", blush=1.0, squash=0.03, accent=ACCENT_HAPPY, duration=1.7),
-    "bonk": Expression(eyes="squeeze", squash=-0.09, accent=ACCENT_BONK, snap_eyes=True, duration=1.0),
+    "bonk": Expression(eyes="squeeze", squash=-0.12, accent=ACCENT_BONK, snap_eyes=True, duration=1.0),
+    "angry": Expression(eyes="angry", eye_open=0.85, squash=-0.06, accent=ACCENT_ANGRY, snap_eyes=True),
 }
 
 
@@ -137,10 +156,27 @@ def _eye_squeeze(cr: cairo.Context, cx: float, cy: float, ew: float, eh: float, 
     cr.stroke()
 
 
+def _eye_angry(cr: cairo.Context, cx: float, cy: float, ew: float, eh: float, openness: float, side: int) -> None:
+    _eye_oval(cr, cx, cy + eh * 0.08, ew, eh * 0.85, openness, side)
+    # Sobrancelha franzida apontando para o centro
+    cr.save()
+    cr.set_line_width(max(ew * 0.42, 1.3))
+    cr.set_line_cap(cairo.LINE_CAP_ROUND)
+    outer_x = cx + side * ew * 0.85
+    inner_x = cx - side * ew * 0.75
+    outer_y = cy - eh * 0.62
+    inner_y = cy - eh * 0.25
+    cr.move_to(outer_x, outer_y)
+    cr.line_to(inner_x, inner_y)
+    cr.stroke()
+    cr.restore()
+
+
 EYE_RENDERERS: dict[str, Callable[..., None]] = {
     "oval": _eye_oval,
     "happy": _eye_happy,
     "squeeze": _eye_squeeze,
+    "angry": _eye_angry,
 }
 
 
@@ -205,6 +241,11 @@ class AliciaCharacter:
         self.t = 0.0
         self.thinking = False
         self.alert = False
+        self.angry = False
+        self.listening_music = False
+        self.focus_mode = False
+        self.thermal_state = "normal"  # "normal" | "hot" | "cold"
+        self.thermal_override_until = 0.0
         self.transient: str | None = None
         self.transient_left = 0.0
 
@@ -243,11 +284,14 @@ class AliciaCharacter:
         self._next_wander = random.uniform(2.5, 5.0)
 
         self.particles: list[dict[str, float | str]] = []
+        self.appearance: AppearanceConfig = load_appearance()
 
     # --- API pública ---
 
     @property
     def expression_name(self) -> str:
+        if self.angry:
+            return "angry" if self.transient != "bonk" else "bonk"
         if self.transient:
             return self.transient
         if self.thinking:
@@ -284,6 +328,7 @@ class AliciaCharacter:
 
         if name == "bonk":
             self.squash.kick(-2.6)
+            self.lift.kick(2.5)
             self.shake = 1.0
             self.pet = 0.0
             self.particles.append({"kind": "impact", "x": max(-0.35, min(0.35, at_x)), "y": 0.0, "age": 0.0, "life": 0.42})
@@ -457,7 +502,14 @@ class AliciaCharacter:
         sx = 1.0 - sq * 0.55
         sy = 1.0 + sq
 
-        cx = x + w / 2.0 + math.sin(self.t * 48.0) * self.shake * bw * 0.03
+        in_standby = (
+            not compact
+            and not self.angry
+            and (not self.focus_mode or time.monotonic() < self.thermal_override_until)
+            and self.expression_name == "idle"
+        )
+        shiver_x = math.sin(self.t * 44.0) * bw * 0.014 if (in_standby and self.thermal_state == "cold") else 0.0
+        cx = x + w / 2.0 + math.sin(self.t * 48.0) * self.shake * bw * 0.03 + shiver_x
         ground = y + h / 2.0 + bh / 2.0 + (0.0 if compact else bh * 0.06)
         bottom = ground + (self.lift.value * 0.06 + float_y - (0.0 if compact else 0.02)) * bh
 
@@ -483,15 +535,21 @@ class AliciaCharacter:
 
         a, b = bw / 2.0, bh / 2.0
         mid = -b
+        app_cfg = self.appearance
 
-        # Corpo (gradiente marshmallow)
+        # Camada traseira da fantasia (capuz, orelhas, espinhos)
+        draw_costume_back(cr, app_cfg.costume, bw, bh, mid, compact)
+
+        # Corpo (gradiente marshmallow, tema escolhido ou tint térmico em standby)
         _squircle_path(cr, 0.0, mid, a, b)
+        _, stops = BODY_THEMES.get(app_cfg.body_theme, BODY_THEMES["marshmallow"])
         body = cairo.LinearGradient(0, -bh, 0, 0)
-        body.add_color_stop_rgb(0.00, 1.00, 1.00, 1.00)
-        body.add_color_stop_rgb(0.50, 0.95, 0.96, 0.985)
-        body.add_color_stop_rgb(0.78, 0.84, 0.875, 0.94)
-        body.add_color_stop_rgb(0.88, 0.90, 0.925, 0.975)
-        body.add_color_stop_rgb(1.00, 0.78, 0.82, 0.90)
+        for pos, col in zip((0.00, 0.50, 0.78, 0.88, 1.00), stops):
+            if in_standby and self.thermal_state == "hot":
+                col = _lerp3(col, (1.00, 0.42, 0.38), 0.25 + 0.35 * pos)
+            elif in_standby and self.thermal_state == "cold":
+                col = _lerp3(col, (0.45, 0.78, 1.00), 0.28 + 0.38 * pos)
+            body.add_color_stop_rgb(pos, *col)
         cr.set_source(body)
         cr.fill_preserve()
 
@@ -509,14 +567,15 @@ class AliciaCharacter:
         # Blush
         ex_off = bw * 0.105
         ey = mid - bh * 0.02
-        if self.blush > 0.02:
+        blush_level = max(self.blush, 0.72 if app_cfg.always_blush else 0.0)
+        if blush_level > 0.02:
             for side in (-1, 1):
                 cr.save()
                 cr.translate(side * (ex_off + bw * 0.075), ey + bh * 0.15)
                 cr.scale(bw * 0.065, bh * 0.045)
                 cr.arc(0, 0, 1, 0, TAU)
                 cr.restore()
-                cr.set_source_rgba(*BLUSH_COLOR, 0.55 * self.blush)
+                cr.set_source_rgba(*BLUSH_COLOR, 0.55 * blush_level)
                 cr.fill()
 
         # Olhos
@@ -530,6 +589,15 @@ class AliciaCharacter:
         for side in (-1, 1):
             renderer(cr, side * ex_off + gx, ey + gy, ew, eh, openness, side)
 
+        if (app_cfg.glasses or self.focus_mode) and not compact:
+            draw_glasses(cr, ex_off, ey, gx, gy, bw, bh)
+
+        if in_standby and self.thermal_state == "hot":
+            draw_sweat_drop(cr, bw, bh, mid, self.t)
+
+        # Camada frontal da fantasia (borda do capuz, testa/olhos do Gengar, gola/sorriso)
+        draw_costume_front(cr, app_cfg.costume, bw, bh, mid, compact)
+
         badge_dev = cr.user_to_device(-a + bw * 0.12, -bh + bh * 0.14)
         top_dev = cr.user_to_device(0.0, -bh)
         cr.restore()
@@ -541,13 +609,15 @@ class AliciaCharacter:
             bx, by = cr.device_to_user(*badge_dev)
             r = max(bh * 0.17, 4.0) * max(0.6, self.badge_scale.value)
             ring = max(r * 0.16, 1.5)
+            _, override_rgb = BADGE_COLORS.get(app_cfg.badge_color, ("", None))
+            badge_rgb = override_rgb if (override_rgb is not None and not self.thinking and not self.angry and self.transient is None) else self.accent
             cr.set_source_rgb(*PANEL_BG)
             cr.arc(bx, by, r + ring, 0, TAU)
             cr.fill()
             fill = cairo.RadialGradient(bx - r * 0.35, by - r * 0.4, 0, bx, by, r * 1.1)
-            lighter = _lerp3(self.accent, (1.0, 1.0, 1.0), 0.22)
+            lighter = _lerp3(badge_rgb, (1.0, 1.0, 1.0), 0.22)
             fill.add_color_stop_rgb(0.0, *lighter)
-            fill.add_color_stop_rgb(1.0, *self.accent)
+            fill.add_color_stop_rgb(1.0, *badge_rgb)
             cr.set_source(fill)
             cr.arc(bx, by, r, 0, TAU)
             cr.fill()
@@ -555,10 +625,21 @@ class AliciaCharacter:
                 start = self.t * 5.0
                 cr.set_line_width(max(ring * 0.9, 1.2))
                 cr.set_line_cap(cairo.LINE_CAP_ROUND)
-                cr.set_source_rgba(*_lerp3(self.accent, (1, 1, 1), 0.45), 0.85 * self.think_mix)
+                cr.set_source_rgba(*_lerp3(badge_rgb, (1, 1, 1), 0.45), 0.85 * self.think_mix)
                 cr.arc(bx, by, r + ring * 0.5, start, start + math.pi * 0.6)
                 cr.stroke()
             draw_status_dots(cr, bx, by, r * 0.42, r * 0.13, self.t, self.think_mix)
+
+        if app_cfg.sparkles and not compact:
+            draw_sparkles(cr, top_x, top_y, bw, bh, self.t)
+        if self.listening_music and not compact and not self.angry:
+            draw_music_note(cr, top_x, top_y, bw, bh, self.t)
+        if self.focus_mode and not compact and not self.angry:
+            draw_focus_indicator(cr, top_x, top_y, bw, bh, self.t)
+        if in_standby and self.thermal_state == "hot":
+            draw_mini_fan(cr, top_x, top_y, bw, bh, self.t)
+        elif in_standby and self.thermal_state == "cold":
+            draw_cold_shiver(cr, top_x, top_y, bw, bh, self.t)
 
         # Partículas
         for p in self.particles:

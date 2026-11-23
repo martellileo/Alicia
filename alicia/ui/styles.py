@@ -454,6 +454,34 @@ calendar.mini-cal:indeterminate {
     font-size: 12px;
 }
 
+button.chat-fb-btn {
+    background-image: none;
+    background-color: transparent;
+    border: none;
+    box-shadow: none;
+    color: #64748b;
+    padding: 1px 5px;
+    min-width: 20px;
+    min-height: 18px;
+    font-size: 11px;
+    border-radius: 6px;
+}
+
+button.chat-fb-btn:hover {
+    background-color: rgba(148, 163, 184, 0.14);
+    color: #cbd5e1;
+}
+
+button.chat-fb-up {
+    color: #34d399;
+    background-color: rgba(52, 211, 153, 0.14);
+}
+
+button.chat-fb-down {
+    color: #f87171;
+    background-color: rgba(248, 113, 113, 0.14);
+}
+
 entry.cleo-chat-input {
     background-image: none;
     background-color: rgba(255, 255, 255, 0.05);

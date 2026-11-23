@@ -78,6 +78,7 @@ class ArtificialBrain:
         self.state_dir.mkdir(parents=True, exist_ok=True)
         self.weights_path = self.state_dir / "brain_weights.npz"
         self.memory_path = self.state_dir / "episodic_memory.json"
+        self.topic_prefs_path = self.state_dir / "topic_prefs.json"
 
         self.input_size = 48
         self.hidden1_size = 64
@@ -104,12 +105,16 @@ class ArtificialBrain:
         }
         self.last_choices: dict[str, int] = {name: 0 for name, _ in self.HEADS}
         self.last_user_text = ""
+        self.last_topic = "geral"
         self._last_message_time: float | None = None
         self._has_previous_pulse = False
         self.last_implicit_event = ""
         self.last_routed_tier = "flash"
+        self._bonk_times: list[float] = []
+        self.angry_until: float = 0.0
 
         self._init_or_load_weights()
+        self.topic_biases: dict[str, np.ndarray] = self._load_topic_prefs()
         self.memories: list[dict[str, Any]] = self._load_memories()
         self.llm = OllamaBrainConnector()
 
@@ -143,6 +148,86 @@ class ArtificialBrain:
     def behavior(self) -> dict[str, str]:
         """Comportamento escolhido na última mensagem, em texto legível."""
         return {name: labels[self.last_choices[name]] for name, labels in self.HEADS}
+
+    @property
+    def is_angry(self) -> bool:
+        return time.monotonic() < self.angry_until
+
+    @property
+    def angry_seconds_left(self) -> int:
+        rem = self.angry_until - time.monotonic()
+        return max(0, int(rem + 0.99)) if rem > 0.0 else 0
+
+    def register_interaction_stimulus(self, kind: str) -> None:
+        now = time.monotonic()
+        if kind == "bonk":
+            self._bonk_times = [t for t in self._bonk_times if (now - t) <= 10.0]
+            self._bonk_times.append(now)
+            if len(self._bonk_times) >= 3:
+                self.angry_until = now + 25.0
+                self._bonk_times.clear()
+        elif kind == "cuddle" and self.is_angry:
+            self.angry_until = max(0.0, self.angry_until - 8.0)
+
+    def rebalance_weights(self) -> None:
+        """Desfaz saturação extrema nos logits mantendo o aprendizado geral."""
+        self.W3 = (self.W3 * 0.25).astype(np.float32)
+        self.b3 = (self.b3 * 0.25).astype(np.float32)
+        for k in list(self.topic_biases):
+            self.topic_biases[k] = (self.topic_biases[k] * 0.35).astype(np.float32)
+        self._save_topic_prefs()
+        self.save_state(save_memories=False)
+
+    def _load_topic_prefs(self) -> dict[str, np.ndarray]:
+        if self.topic_prefs_path.exists():
+            try:
+                raw = json.loads(self.topic_prefs_path.read_text(encoding="utf-8"))
+                out: dict[str, np.ndarray] = {}
+                for k, v in raw.items():
+                    arr = np.array(v, dtype=np.float32)
+                    if arr.shape == (self.output_size,):
+                        out[str(k)] = arr
+                return out
+            except Exception:
+                pass
+        return {}
+
+    def _save_topic_prefs(self) -> None:
+        try:
+            self.state_dir.mkdir(parents=True, exist_ok=True)
+            data = {k: [round(float(x), 4) for x in v] for k, v in self.topic_biases.items()}
+            self.topic_prefs_path.write_text(json.dumps(data, ensure_ascii=False, indent=2), encoding="utf-8")
+        except Exception:
+            pass
+
+    @staticmethod
+    def detect_topic(text: str) -> str:
+        clean = text.strip().lower()
+        topic_rules = (
+            ("codigo", ("código", "codigo", "python", "função", "funcao", "bug", "erro", "script", "api", "git", "rust", "js", "sql")),
+            ("estudo", ("estudo", "estud", "faculdade", "ifsp", "tcc", "prova", "seminário", "seminario", "matéria", "materia", "professor", "explica", "aprender", "resumo")),
+            ("sistema", ("linux", "arch", "hyprland", "terminal", "pacman", "sistema", "wayland", "noctalia", "volume", "brilho")),
+            ("arquivos", ("arquivo", "pasta", "diretório", "diretorio", "download", "pdf", "documento", "abre ", "abrir ")),
+            ("agenda", ("tarefa", "lembr", "agenda", "calend", "prazo", "hoje", "amanhã", "amanha", "reunião", "reuniao")),
+            ("criatividade", ("ideia", "ideias", "criar", "inventa", "design", "criativ", "nome para")),
+            ("conversa", ("sinto", "triste", "feliz", "cansado", "namorada", "dia", "vida", "conversa")),
+        )
+        for name, kws in topic_rules:
+            if any(k in clean for k in kws):
+                return name
+        return "geral"
+
+    def snapshot_last_pulse(self) -> dict[str, Any]:
+        """Captura o estado exato da última inferência para feedback tardio (👍/👎 no chat)."""
+        return {
+            "x": self.last_x.copy(),
+            "h1": self.last_h1.copy(),
+            "h2": self.last_h2.copy(),
+            "head_probs": {k: v.copy() for k, v in self.last_head_probs.items()},
+            "choices": dict(self.last_choices),
+            "topic": self.last_topic,
+            "user_text": self.last_user_text,
+        }
 
     # --- Pesos ---
 
@@ -200,6 +285,10 @@ class ArtificialBrain:
                     self.W1, self.b1 = data["W1"], data["b1"]
                     self.W2, self.b2 = data["W2"], data["b2"]
                     self.W3, self.b3 = data["W3"], data["b3"]
+                    if float(np.max(np.abs(self.b3))) > 1.8 or float(np.max(np.abs(self.W3))) > 1.2:
+                        self.W3 = (self.W3 * 0.25).astype(np.float32)
+                        self.b3 = (self.b3 * 0.25).astype(np.float32)
+                        self.save_state(save_memories=False)
                 else:
                     self._migrate_legacy(data)
                     self.save_state(save_memories=False)
@@ -329,13 +418,15 @@ class ArtificialBrain:
 
     # --- Pulso neural ---
 
-    def _propagate(self, x: np.ndarray) -> tuple[np.ndarray, np.ndarray, dict[str, np.ndarray]]:
+    def _propagate(self, x: np.ndarray, topic: str | None = None) -> tuple[np.ndarray, np.ndarray, dict[str, np.ndarray]]:
         h1 = np.tanh(x @ self.W1 + self.b1)
         h2 = np.tanh(h1 @ self.W2 + self.b2)
         logits = h2 @ self.W3 + self.b3
+        if topic and topic in self.topic_biases:
+            logits = logits + self.topic_biases[topic]
         head_probs: dict[str, np.ndarray] = {}
         for name, sl in self.head_slices.items():
-            z = logits[sl] - np.max(logits[sl])
+            z = (logits[sl] - np.max(logits[sl])) / 1.35
             e = np.exp(z)
             head_probs[name] = (e / np.sum(e)).astype(np.float32)
         return h1, h2, head_probs
@@ -343,7 +434,8 @@ class ArtificialBrain:
     def forward(self, text: str) -> tuple[int, str, np.ndarray]:
         """Executa o pulso neural pelas camadas e retorna a estratégia escolhida."""
         x = self.encode_text(text)
-        h1, h2, head_probs = self._propagate(x)
+        topic = self.detect_topic(text)
+        h1, h2, head_probs = self._propagate(x, topic=topic)
 
         self.last_x = x
         self.last_h1 = h1
@@ -351,6 +443,7 @@ class ArtificialBrain:
         self.last_head_probs = head_probs
         self.last_choices = {name: int(np.argmax(p)) for name, p in head_probs.items()}
         self.last_user_text = text
+        self.last_topic = topic
         self._has_previous_pulse = True
 
         idx = self.last_choices["estilo"]
@@ -408,17 +501,23 @@ class ArtificialBrain:
 
         if any(k in clean for k in ("mais séria", "mais seria", "sem brincadeira", "fala sério", "fala serio")):
             target_heads["tom"] = 0  # sério
-        elif any(k in clean for k in ("mais leve", "descontraid", "brincalh")):
+        elif any(k in clean for k in ("bem-humorad", "bem humorad", "engraçad", "engracad", "mais humor")):
             target_heads["tom"] = 2  # bem-humorado
+        elif any(k in clean for k in ("mais leve", "descontraid", "brincalh")):
+            target_heads["tom"] = 1  # leve
 
         if any(k in clean for k in ("mais técnic", "mais tecnic", "passo a passo")):
             target_heads["estilo"] = 3  # Técnica
         elif any(k in clean for k in ("mais diret", "direto ao ponto", "sem enrola")):
             target_heads["estilo"] = 1  # Direta
+        elif any(k in clean for k in ("mais criativ", "proativ")):
+            target_heads["estilo"] = 2  # Criativa
+        elif any(k in clean for k in ("mais empátic", "mais empatic", "mais gentil")):
+            target_heads["estilo"] = 0  # Empática
 
         if target_heads:
             desc = ", ".join(f"{k}→{dict(self.HEADS)[k][v]}" for k, v in target_heads.items())
-            return -0.45, target_heads, f"ajuste implícito ({desc})"
+            return -1.4, target_heads, f"ajuste implícito ({desc})"
 
         # Reprovação geral
         if any(k in clean for k in ("não era isso", "nao era isso", "tá errado", "ta errado", "resposta ruim", "não ajudou", "nao ajudou", "nada a ver")):
@@ -474,9 +573,19 @@ class ArtificialBrain:
             )
 
         # 5. Comandos diretos de controle do Noctalia / Hyprland (volume, mídia, brilho, wallpaper...)
-        desktop_cmd_reply = try_execute_desktop_command(user_text)
-        if desktop_cmd_reply:
-            return desktop_cmd_reply
+        if self.is_angry:
+            # Se estiver brava, restringe comandos diretos de controle do PC
+            if try_execute_desktop_command is not None:
+                probe_words = ("volume", "brilho", "abre ", "abra ", "toca ", "toque ", "pausa", "wallpaper", "muda ")
+                if any(w in clean for w in probe_words):
+                    return (
+                        f"Tô brava agora com esses petelecos 😤 ({self.angry_seconds_left}s). "
+                        "Me dá um tempinho ou faz um carinho antes de eu mexer nisso!"
+                    )
+        else:
+            desktop_cmd_reply = try_execute_desktop_command(user_text)
+            if desktop_cmd_reply:
+                return desktop_cmd_reply
 
         return None
 
@@ -555,11 +664,11 @@ class ArtificialBrain:
         self,
         reward: float,
         target_heads: dict[str, int] | None = None,
+        pulse_snapshot: dict[str, Any] | None = None,
     ) -> dict[str, Any]:
         """
-        Aplica um estímulo de reforço (+1.0 cuddle, -1.0 bonk ou feedback implícito).
-        Policy Gradient (REINFORCE) em todas as cabeças, com retropropagação em W1, W2, W3.
-        Se `target_heads` for informado, direciona essas cabeças para o alvo desejado.
+        Aplica um estímulo de reforço (+1.0 cuddle, -1.0 bonk, 👍/👎 ou feedback implícito).
+        Policy Gradient (REINFORCE) em todas as cabeças + aprendizado contextual por tópico.
         """
         self.total_stimuli += 1
         if reward > 0:
@@ -569,45 +678,61 @@ class ArtificialBrain:
         target_dopamine = 1.0 if reward > 0 else 0.1
         self.dopamine_level = float(np.clip(0.75 * self.dopamine_level + 0.25 * target_dopamine, 0.05, 1.0))
 
+        snap = pulse_snapshot or {}
+        x_vec = snap.get("x", self.last_x)
+        h1_vec = snap.get("h1", self.last_h1)
+        h2_vec = snap.get("h2", self.last_h2)
+        probs_map = snap.get("head_probs", self.last_head_probs)
+        choices_map = snap.get("choices", self.last_choices)
+        topic = str(snap.get("topic") or self.last_topic or "geral")
+        u_text = str(snap.get("user_text") if "user_text" in snap else self.last_user_text)
+
         # dL/dlogits = (one_hot(escolha) - probs) * recompensa, por cabeça
         d_logits = np.zeros(self.output_size, dtype=np.float32)
         for name, sl in self.head_slices.items():
             one_hot = np.zeros(sl.stop - sl.start, dtype=np.float32)
             if target_heads and name in target_heads:
                 one_hot[target_heads[name]] = 1.0
-                d_logits[sl] = (one_hot - self.last_head_probs[name]) * max(0.5, abs(float(reward)))
+                d_logits[sl] = (one_hot - probs_map[name]) * max(1.8, abs(float(reward)) * 2.0)
             else:
-                one_hot[self.last_choices[name]] = 1.0
-                d_logits[sl] = (one_hot - self.last_head_probs[name]) * float(reward)
+                one_hot[choices_map[name]] = 1.0
+                d_logits[sl] = (one_hot - probs_map[name]) * float(reward)
 
-        dW3 = np.outer(self.last_h2, d_logits)
+        dW3 = np.outer(h2_vec, d_logits)
         db3 = d_logits
-        dh2 = (d_logits @ self.W3.T) * (1.0 - self.last_h2 ** 2)
-        dW2 = np.outer(self.last_h1, dh2)
+        dh2 = (d_logits @ self.W3.T) * (1.0 - h2_vec ** 2)
+        dW2 = np.outer(h1_vec, dh2)
         db2 = dh2
-        dh1 = (dh2 @ self.W2.T) * (1.0 - self.last_h1 ** 2)
-        dW1 = np.outer(self.last_x, dh1)
+        dh1 = (dh2 @ self.W2.T) * (1.0 - h1_vec ** 2)
+        dW1 = np.outer(x_vec, dh1)
         db1 = dh1
 
         lr = self.learning_rate
-        self.W3 += lr * dW3
-        self.b3 += lr * db3
+        self.W3 = np.clip(self.W3 * 0.985 + lr * dW3, -1.5, 1.5).astype(np.float32)
+        self.b3 = np.clip(self.b3 * 0.985 + lr * db3, -2.0, 2.0).astype(np.float32)
         self.W2 += lr * dW2
         self.b2 += lr * db2
         self.W1 += lr * dW1
         self.b1 += lr * db1
 
+        # Atualiza viés contextual específico do tópico (ex.: estudo vs conversa)
+        t_bias = self.topic_biases.get(topic, np.zeros(self.output_size, dtype=np.float32))
+        t_bias = np.clip(t_bias * 0.98 + (lr * 2.8) * d_logits, -2.0, 2.0).astype(np.float32)
+        self.topic_biases[topic] = t_bias
+        self._save_topic_prefs()
+
         delta_norm = float(np.linalg.norm(dW3) + np.linalg.norm(dW2) + np.linalg.norm(dW1))
 
-        chosen_behavior = self.behavior
-        chosen_style = self.last_chosen_idx
+        chosen_style = int(choices_map.get("estilo", self.last_chosen_idx))
+        chosen_behavior = {name: labels[int(choices_map.get(name, 0))] for name, labels in self.HEADS}
 
         # Recalcula probabilidades pós-estímulo com o MESMO vetor de entrada
-        _h1, _h2, new_probs = self._propagate(self.last_x)
+        _h1, _h2, new_probs = self._propagate(self.last_x, topic=self.last_topic)
 
         self.memories.append(
             {
-                "user_text": self.last_user_text,
+                "user_text": u_text,
+                "topic": topic,
                 "intent": self.INTENT_LABELS[chosen_style],
                 "behavior": chosen_behavior,
                 "reward": reward,

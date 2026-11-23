@@ -48,19 +48,27 @@ class MindPage(Page):
         self.pack_start(stats, False, False, 0)
 
         net_card = card(spacing=4)
-        self.net_info = label("", "muted")
+        self.net_info = label("", "muted", ellipsize=True)
         net_card.pack_start(self.net_info, False, False, 0)
         self.canvas = Gtk.DrawingArea()
         self.canvas.connect("draw", self._draw)
         net_card.pack_start(self.canvas, True, True, 0)
         self.pack_start(net_card, True, True, 0)
 
+        foot = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=8)
         hint = label(
             "Faça carinho na Alicia (esfregue o mouse nela) para reforçar o jeito atual, ou dê um peteleco (clique) para corrigir.",
             "muted",
             wrap=True,
+            max_chars=54,
         )
-        self.pack_start(hint, False, False, 0)
+        foot.pack_start(hint, True, True, 0)
+        btn_rebal = Gtk.Button(label="equilibrar neurônios")
+        btn_rebal.get_style_context().add_class("ghost-btn")
+        btn_rebal.set_valign(Gtk.Align.CENTER)
+        btn_rebal.connect("clicked", lambda _b: self._rebalance())
+        foot.pack_end(btn_rebal, False, False, 0)
+        self.pack_start(foot, False, False, 0)
         self.refresh()
 
     def get_subtitle(self) -> str:
@@ -77,10 +85,18 @@ class MindPage(Page):
         imp = f"  ·  Último treino: {b.last_implicit_event}" if getattr(b, "last_implicit_event", "") else ""
         prov = getattr(b.llm, "last_provider_used", "")
         prov_txt = f"  ·  Motor: {prov}" if prov else ""
+        topic = getattr(b, "last_topic", "geral")
+        angry_txt = f"  ·  😠 Brava ({b.angry_seconds_left}s)" if getattr(b, "is_angry", False) else ""
         self.net_info.set_text(
-            f"Iniciativa: {beh.get('iniciativa', 'só responde')}{prov_txt}{imp}"
+            f"Tópico: {topic}  ·  Iniciativa: {beh.get('iniciativa', 'só responde')}{prov_txt}{imp}{angry_txt}"
         )
         self.canvas.queue_draw()
+
+    def _rebalance(self) -> None:
+        self.app.brain.rebalance_weights()
+        self.app.brain.forward(self.app.brain.last_user_text or "oi")
+        self.refresh()
+        self.app.home_page.refresh_brain_summary()
 
     def on_show(self) -> None:
         super().on_show()

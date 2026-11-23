@@ -45,7 +45,7 @@ class MemoryPage(Page):
 
     def __init__(self, app: AliciaOverlayBar) -> None:
         super().__init__(app)
-        self.zoom = 1.4
+        self.zoom = 1.05
         self.pan_x = 0.0
         self.pan_y = 0.0
         self.selected: str | None = None
@@ -53,6 +53,8 @@ class MemoryPage(Page):
         self.panning = False
         self.last_x = 0.0
         self.last_y = 0.0
+        self._press_x = 0.0
+        self._press_y = 0.0
         self.hover: str | None = None
 
         body = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=10)
@@ -97,10 +99,16 @@ class MemoryPage(Page):
         overlay.add_overlay(controls)
         body.pack_start(overlay, True, True, 0)
 
-        # Painel lateral
+        # Painel lateral com scroll interno para nunca expandir a janela
+        side_scroll = Gtk.ScrolledWindow()
+        side_scroll.set_policy(Gtk.PolicyType.NEVER, Gtk.PolicyType.AUTOMATIC)
+        side_scroll.set_propagate_natural_height(False)
+        side_scroll.set_size_request(206, -1)
+        side_scroll.get_style_context().add_class("cleo-scroll")
+
         side = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=8)
-        side.set_size_request(190, -1)
-        body.pack_start(side, False, False, 0)
+        side_scroll.add(side)
+        body.pack_start(side_scroll, False, False, 0)
 
         self.detail_card = card(spacing=4)
         side.pack_start(self.detail_card, True, True, 0)
@@ -166,6 +174,8 @@ class MemoryPage(Page):
             self.detail_card.pack_start(label(f"{len(rels)} conexões", "muted"), False, False, 4)
             scroll = Gtk.ScrolledWindow()
             scroll.set_policy(Gtk.PolicyType.NEVER, Gtk.PolicyType.AUTOMATIC)
+            scroll.set_propagate_natural_height(False)
+            scroll.set_min_content_height(70)
             lst = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=3)
             for e in rels:
                 other = kg.nodes.get(e.target if e.source == node.id else e.source)
@@ -173,9 +183,24 @@ class MemoryPage(Page):
                     continue
                 arrow = "→" if e.source == node.id else "←"
                 txt = f"{arrow} {e.relation.replace('_', ' ')}: {other.label}"
-                lst.pack_start(label(txt, "card-text", wrap=True), False, False, 0)
+                r_row = Gtk.Box(spacing=4)
+                r_row.pack_start(label(txt, "card-text", wrap=True), True, True, 0)
+                b_del = Gtk.Button()
+                b_del.add(icon("\uf00d"))
+                b_del.set_tooltip_text("Remover esta conexão")
+                b_del.get_style_context().add_class("icon-btn")
+                b_del.connect(
+                    "clicked",
+                    lambda _b, s=e.source, r=e.relation, t=e.target: self._delete_relation(s, r, t),
+                )
+                r_row.pack_end(b_del, False, False, 0)
+                lst.pack_start(r_row, False, False, 0)
             scroll.add(lst)
             self.detail_card.pack_start(scroll, True, True, 0)
+
+            # Form rápido para adicionar conexão a partir desta entidade
+            self._pack_add_relation_form(default_source=node.label)
+
             btn = Gtk.Button(label="esquecer entidade")
             btn.get_style_context().add_class("ghost-btn")
             btn.connect("clicked", lambda _b: self._forget(node.id))
@@ -187,12 +212,85 @@ class MemoryPage(Page):
             self.detail_card.pack_start(label(str(len(kg.edges)), "card-value"), False, False, 6)
             self.detail_card.pack_start(label("relações", "muted"), False, False, 0)
             self.detail_card.pack_start(
-                label("Clique em um nó para ver o que a Alicia sabe sobre ele.", "muted", wrap=True),
+                label("Clique em um nó para editar/remover conexões.", "muted", wrap=True),
                 False,
                 False,
-                10,
+                6,
             )
+            self._pack_add_relation_form(default_source="Léo")
         self.detail_card.show_all()
+
+    def _pack_add_relation_form(self, default_source: str = "Léo") -> None:
+        wrap = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=4)
+
+        toggle_btn = Gtk.Button(label="+ nova conexão")
+        toggle_btn.get_style_context().add_class("ghost-btn")
+        wrap.pack_start(toggle_btn, False, False, 0)
+
+        form_box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=4)
+        form_box.set_no_show_all(True)
+
+        e_src = Gtk.Entry()
+        e_src.set_text(default_source)
+        e_src.set_width_chars(10)
+        e_src.set_placeholder_text("Origem (ex: Léo)")
+        e_src.get_style_context().add_class("cleo-chat-input")
+        form_box.pack_start(e_src, False, False, 0)
+
+        e_rel = Gtk.Entry()
+        e_rel.set_width_chars(10)
+        e_rel.set_placeholder_text("Relação (ex: usa, estuda)")
+        e_rel.get_style_context().add_class("cleo-chat-input")
+        form_box.pack_start(e_rel, False, False, 0)
+
+        row_t = Gtk.Box(spacing=4)
+        e_tgt = Gtk.Entry()
+        e_tgt.set_width_chars(8)
+        e_tgt.set_placeholder_text("Destino")
+        e_tgt.get_style_context().add_class("cleo-chat-input")
+        row_t.pack_start(e_tgt, True, True, 0)
+
+        def _submit(*_a: object) -> None:
+            s = e_src.get_text().strip() or "Léo"
+            r = e_rel.get_text().strip() or "conhece"
+            t = e_tgt.get_text().strip()
+            if not t:
+                return
+            self.kg.add_relation(s, r, t, "person", "concept")
+            self.kg.save()
+            self.refresh()
+            self.app.refresh_badges()
+
+        e_tgt.connect("activate", _submit)
+        btn_add = Gtk.Button()
+        btn_add.add(icon("\uf067"))
+        btn_add.set_tooltip_text("Adicionar conexão")
+        btn_add.get_style_context().add_class("send-btn")
+        btn_add.connect("clicked", _submit)
+        row_t.pack_start(btn_add, False, False, 0)
+        form_box.pack_start(row_t, False, False, 0)
+
+        def _toggle(_b: Gtk.Button) -> None:
+            if form_box.get_visible():
+                form_box.hide()
+                toggle_btn.set_label("+ nova conexão")
+            else:
+                form_box.set_no_show_all(False)
+                form_box.show_all()
+                form_box.set_no_show_all(True)
+                toggle_btn.set_label("− fechar formulário")
+                e_rel.grab_focus()
+
+        toggle_btn.connect("clicked", _toggle)
+        wrap.pack_start(form_box, False, False, 0)
+        self.detail_card.pack_end(wrap, False, False, 2)
+
+    def _delete_relation(self, source: str, relation: str, target: str) -> None:
+        self.kg.remove_relation(source, relation, target)
+        if self.selected and self.selected not in self.kg.nodes:
+            self.selected = None
+        self.refresh()
+        self.app.refresh_badges()
 
     def _forget(self, node_id: str) -> None:
         self.kg.remove_node(node_id)
@@ -226,6 +324,7 @@ class MemoryPage(Page):
 
     def _on_press(self, _w: Gtk.Widget, event: Gdk.EventButton) -> bool:
         self.last_x, self.last_y = event.x, event.y
+        self._press_x, self._press_y = event.x, event.y
         if event.button == 1:
             hit = self._hit(event.x, event.y)
             if hit:
@@ -241,11 +340,21 @@ class MemoryPage(Page):
         if event.button == 3:
             self.selected = None
             self._refresh_detail()
+            self.canvas.queue_draw()
             self.panning = True
             return True
         return False
 
-    def _on_release(self, *_a: object) -> bool:
+    def _on_release(self, _w: Gtk.Widget, event: Gdk.EventButton) -> bool:
+        if (
+            event.button == 1
+            and self.dragged is None
+            and self.selected is not None
+            and math.hypot(event.x - self._press_x, event.y - self._press_y) < 6.0
+        ):
+            self.selected = None
+            self._refresh_detail()
+            self.canvas.queue_draw()
         self.dragged = None
         self.panning = False
         return True
@@ -339,11 +448,24 @@ class MemoryPage(Page):
             cr.line_to(ax - math.cos(ang + 0.4) * 6, ay - math.sin(ang + 0.4) * 6)
             cr.close_path()
             cr.fill()
-            if hi or z >= 1.9:
-                cr.set_font_size(max(8.0, 7.5 * min(z, 1.6)))
-                cr.set_source_rgba(0.85, 0.92, 1.0, 0.9 if hi else 0.4)
-                cr.move_to((x1 + x2) / 2 + 3, (y1 + y2) / 2 - 3)
-                cr.show_text(e.relation.replace("_", " "))
+            if hi or (focus is None and z >= 2.6):
+                rel_txt = e.relation.replace("_", " ")
+                cr.set_font_size(max(8.5, 7.5 * min(z, 1.45)))
+                ext = cr.text_extents(rel_txt)
+                mx = (x1 + x2) / 2.0
+                my = (y1 + y2) / 2.0
+                pad_x, pad_y = 4.0, 2.0
+                cr.set_source_rgba(0.067, 0.075, 0.106, 0.85)
+                cr.rectangle(
+                    mx - ext.width / 2.0 - pad_x,
+                    my - ext.height / 2.0 - pad_y,
+                    ext.width + pad_x * 2,
+                    ext.height + pad_y * 2,
+                )
+                cr.fill()
+                cr.set_source_rgba(0.88, 0.94, 1.0, 0.95 if hi else 0.55)
+                cr.move_to(mx - ext.width / 2.0, my + ext.height / 2.0 - 1.0)
+                cr.show_text(rel_txt)
 
         cr.set_font_size(max(9.0, 8.5 * min(z, 1.7)))
         for nid, node in kg.nodes.items():

@@ -192,6 +192,7 @@ class KnowledgeGraph:
             if not (e.source == src_id and e.target == tgt_id and e.relation == rel_norm)
         ]
         if len(self.edges) < before_count:
+            self._cleanup_ontology()
             self.save()
             return True
         return False
@@ -239,7 +240,8 @@ class KnowledgeGraph:
         if not matched_facts:
             return ""
 
-        return "Memória do Grafo de Conhecimento da Alicia:\n" + "\n".join(f"- {f}" for f in matched_facts[:10])
+        compact = [f.replace(" --[", ".").replace("]--> ", "=") for f in matched_facts[:8]]
+        return "Grafo: " + "; ".join(compact)
 
     def step_simulation(self, dt: float = 0.05, center_x: float = 0.0, center_y: float = 0.0) -> None:
         """
@@ -249,14 +251,16 @@ class KnowledgeGraph:
         if not node_list:
             return
 
-        # 1. Repulsão entre nós (Coulomb simples)
+        # 1. Repulsão entre nós (Coulomb + afastamento mínimo para evitar sobreposição)
         for i, n1 in enumerate(node_list):
             for n2 in node_list[i + 1:]:
                 dx = n1.x - n2.x
                 dy = n1.y - n2.y
-                dist_sq = dx * dx + dy * dy + 10.0
+                dist_sq = dx * dx + dy * dy + 25.0
                 dist = math.sqrt(dist_sq)
-                force = 450.0 / dist_sq
+                force = 1800.0 / dist_sq
+                if dist < 42.0:
+                    force += (42.0 - dist) * 0.25
                 fx = (dx / dist) * force
                 fy = (dy / dist) * force
                 n1.vx += fx
@@ -273,8 +277,8 @@ class KnowledgeGraph:
             dx = n2.x - n1.x
             dy = n2.y - n1.y
             dist = math.hypot(dx, dy)
-            target_dist = 55.0
-            force = (dist - target_dist) * 0.08
+            target_dist = 95.0
+            force = (dist - target_dist) * 0.045
             fx = (dx / (dist + 1e-4)) * force
             fy = (dy / (dist + 1e-4)) * force
             n1.vx += fx
@@ -285,20 +289,22 @@ class KnowledgeGraph:
         # 3. Gravidade suave em direção ao centro e amortecimento
         for n in node_list:
             # Gravidade central
-            n.vx += (center_x - n.x) * 0.04
-            n.vy += (center_y - n.y) * 0.04
+            n.vx += (center_x - n.x) * 0.014
+            n.vy += (center_y - n.y) * 0.014
             # Fricção
-            n.vx *= 0.82
-            n.vy *= 0.82
+            n.vx *= 0.80
+            n.vy *= 0.80
             n.x += n.vx * dt * 10.0
             n.y += n.vy * dt * 10.0
 
-    def ingest_facts_from_text(self, text: str) -> None:
+    def ingest_facts_from_text(self, text: str) -> int:
         """
         Heurística rápida para extrair fatos óbvios sem depender de chamadas externas de LLM.
         Garante ontologia encadeada correta:
         (Léo) --[namorada]--> (Natalia) e (Natalia) --[apelido]--> (Nat).
+        Retorna quantas novas arestas foram criadas.
         """
+        before_edges = {(e.source, e.relation, e.target) for e in self.edges}
         t = text.strip()
         lower = t.lower()
 
@@ -357,22 +363,34 @@ class KnowledgeGraph:
             self.add_relation("Léo", "navegador_padrao", nav, "person", "tech")
 
         # "eu moro em X", "moro em X"
-        m = re.search(r"(?:eu\s+)?moro\s+em\s+([a-zA-ZÀ-ÿ\s]{3,30})", lower)
+        m = re.search(r"(?:^|[.!?]\s+|\beu\s+)moro\s+em\s+([a-zA-ZÀ-ÿ\s]{3,28})", lower)
         if m:
-            cidade = m.group(1).strip().title()
-            self.add_relation("Léo", "mora_em", cidade, "person", "place")
+            cidade = m.group(1).split(",")[0].split(".")[0].strip().title()
+            if len(cidade.split()) <= 3 and cidade.lower() not in {"casa", "um", "uma", "cima", "baixo"}:
+                self.add_relation("Léo", "mora_em", cidade, "person", "place")
 
-        # "eu gosto de X", "gosto de X", "adoro X"
-        m = re.search(r"(?:eu\s+)?(?:gosto|adoro)\s+(?:de\s+)?([a-zA-ZÀ-ÿ0-9\s]{3,30})", lower)
+        # "eu estudo X" / "faço faculdade de X" (ignora substantivo "estudo de caso", "estudo sobre", etc.)
+        m = re.search(r"(?:^|[.!?]\s+|\beu\s+)(?:estudo|faço\s+faculdade\s+de)\s+(?!de\s+caso\b|sobre\b|para\b)([a-zA-ZÀ-ÿ0-9\s]{3,30})", lower)
         if m:
-            gosto = m.group(1).strip()
-            self.add_relation("Léo", "gosta_de", gosto, "person", "preference")
+            curso = re.split(r"[,.;!?]|\b(?:e|mas|que|porque|pois|na|no|em)\b", m.group(1))[0].strip().title()
+            if curso and 1 <= len(curso.split()) <= 4:
+                self.add_relation("Léo", "estuda", curso, "person", "activity")
 
-        # "eu estudo X", "estudo X", "faço faculdade de X"
-        m = re.search(r"(?:eu\s+)?(?:estudo|faço\s+faculdade\s+de)\s+([a-zA-ZÀ-ÿ0-9\s]{3,30})", lower)
-        if m:
-            curso = m.group(1).strip().title()
-            self.add_relation("Léo", "estuda", curso, "person", "activity")
+        # Família / pessoas próximas: "minha mãe/meu pai/meu irmão/minha irmã se chama X"
+        m_fam = re.search(
+            r"(?:meu|minha)\s+(m[aã]e|pai|irm[aã]o|irm[aã]|av[oó]|av[oô]|tio|tia|cachorro|gato|pet)\s+(?:se\s+chama|é|e)\s+([a-zA-ZÀ-ÿ]{2,22})",
+            lower,
+        )
+        if m_fam:
+            rel_fam = m_fam.group(1).replace("ã", "a").replace("á", "a").replace("ó", "o").replace("ô", "o")
+            nome_fam = self._clean_label(m_fam.group(2).strip()).title()
+            self.add_relation("Léo", rel_fam, nome_fam, "person", "person")
+
+        # TCC / Projeto: "meu tcc é sobre X", "estou trabalhando no projeto X"
+        m_tcc = re.search(r"meu\s+tcc\s+(?:é|e)\s+(?:sobre\s+)?([a-zA-ZÀ-ÿ0-9\s\-]{3,35})", lower)
+        if m_tcc:
+            tema = m_tcc.group(1).split(",")[0].split(".")[0].strip()
+            self.add_relation("Léo", "tcc_sobre", tema, "person", "project")
 
         # "meu amigo X", "meu colega X"
         m = re.search(r"meu\s+(?:amigo|colega|irmão|primo)\s+([a-zA-ZÀ-ÿ]{3,20})", lower)
@@ -380,17 +398,18 @@ class KnowledgeGraph:
             amigo = m.group(1).strip().title()
             self.add_relation("Léo", "tem_amigo", amigo, "person", "person")
 
-        # Contas / usuários em plataformas ("meu usuário do github é X", "meu github é X")
+        # Contas / usuários em plataformas ("meu usuário do github é X", "meu github: X")
         m_acc = re.search(
             r"(?:usu[aá]rio|conta|nick|perfil|handle)?\s*(?:do|da|no|na|de)?\s*"
             r"(github|gitlab|discord|instagram|twitter|x|steam|email|e-mail|spotify|linkedin)"
-            r"\s+(?:e|é|:)\s+([a-zA-Z0-9_.\-@]{2,40})",
+            r"\s*(?:é|:)\s*([a-zA-Z0-9_.\-@]{2,40})",
             lower,
         )
         if m_acc:
             plat = m_acc.group(1).replace("e-mail", "email").strip()
             val = t[m_acc.start(2) : m_acc.end(2)].strip(" .,!?\"'`")
-            if val:
+            bad_verbs = {"ver", "abrir", "usar", "fazer", "ter", "ser", "estar", "ir", "saber", "meu", "minha"}
+            if val and val.lower() not in bad_verbs:
                 self.add_relation("Léo", plat, val, "person", "tech")
 
         # Pedido explícito de memória: "guarde/salve/lembre ... que meu/minha <chave> é <valor>"
@@ -409,7 +428,90 @@ class KnowledgeGraph:
                 if rel:
                     self.add_relation("Léo", rel, raw_val, "person", "concept")
 
-        self.save()
+        after_edges = {(e.source, e.relation, e.target) for e in self.edges}
+        added = len(after_edges - before_edges)
+        if added > 0:
+            self.save()
+        return added
+
+    def ingest_triples(self, triples: list[dict[str, Any]]) -> int:
+        """
+        Recebe uma lista de triplas estruturadas extraídas autonomamente pela LLM:
+        [{"source": "Léo", "relation": "...", "target": "...", "source_category": "...", "target_category": "..."}]
+        Valida, limpa e adiciona ao Grafo de Conhecimento, retornando quantas relações novas entraram.
+        """
+        if not triples:
+            return 0
+
+        valid_cats = {"person", "place", "tech", "preference", "activity", "project", "concept"}
+        ignored_entities = {
+            "", "nada", "nenhum", "nenhuma", "desconhecido", "sim", "não", "nao",
+            "hoje", "amanhã", "amanha", "ontem", "agora", "algo", "coisa", "usuario", "usuário",
+            "isso", "isto", "aquilo", "ele", "ela", "eles", "elas", "você", "voce", "tudo",
+            "slide", "slides", "estudo de caso", "pdf", "arquivo", "arquivos", "link",
+            "apresentação", "apresentacao", "tarefa", "tarefas", "resumo", "mensagem",
+            "conversa", "pasta", "downloads", "email", "e-mail", "drive", "google drive",
+        }
+        bad_relations = {
+            "ver", "abrir", "ler", "fazer", "criar", "enviar", "mandar", "apagar",
+            "deletar", "listar", "buscar", "procurar", "tocar", "pausar", "reiniciar",
+            "instalar", "rodar", "executar", "configurar", "conectar", "linkar",
+            "apresentou", "perguntou", "disse", "falou", "respondeu", "corrigiu",
+        }
+        relation_aliases = {
+            "mora": "mora_em",
+            "vive_em": "mora_em",
+            "reside_em": "mora_em",
+            "dá_aula_de": "ministra",
+            "da_aula_de": "ministra",
+            "ensina": "ministra",
+            "leciona": "ministra",
+            "gosta": "gosta_de",
+            "curte": "gosta_de",
+            "ama": "gosta_de",
+            "odeia": "nao_gosta_de",
+            "detesta": "nao_gosta_de",
+            "utiliza": "usa",
+            "trabalha_com": "usa",
+        }
+        before_edges = {(e.source, e.relation, e.target) for e in self.edges}
+        added = 0
+
+        for item in triples:
+            if not isinstance(item, dict):
+                continue
+            src = self._clean_label(str(item.get("source") or "Léo"))
+            rel = str(item.get("relation") or "").strip().lower().replace(" ", "_")
+            rel = relation_aliases.get(rel, rel)
+            tgt = self._clean_label(str(item.get("target") or ""))
+            src_cat = str(item.get("source_category") or "person").strip().lower()
+            tgt_cat = str(item.get("target_category") or "concept").strip().lower()
+
+            if not src or not rel or not tgt:
+                continue
+            if len(src) > 38 or len(tgt) > 42 or len(rel) > 28:
+                continue
+            if len(src.split()) > 4 or len(tgt.split()) > 4:
+                continue
+            if src.lower() in ignored_entities or tgt.lower() in ignored_entities or src.lower() == tgt.lower():
+                continue
+            if rel in bad_relations or any(art in tgt.lower() for art in ("estudo de caso", "slide ", ".pdf")):
+                continue
+            if src_cat not in valid_cats:
+                src_cat = "concept"
+            if tgt_cat not in valid_cats:
+                tgt_cat = "concept"
+
+            edge = self.add_relation(src, rel, tgt, src_cat, tgt_cat)
+            key = (edge.source, edge.relation, edge.target)
+            if key not in before_edges:
+                before_edges.add(key)
+                added += 1
+
+        if added > 0:
+            self._cleanup_ontology()
+            self.save()
+        return added
 
     def _seed_defaults_if_empty(self) -> None:
         """Fatos iniciais conhecidos sobre o Léo e a Alicia."""
@@ -419,6 +521,7 @@ class KnowledgeGraph:
         self.add_relation("Léo", "mora_em", "Presidente Epitácio", "person", "place")
         self.add_relation("Léo", "usa_sistema", "Arch Linux", "person", "tech")
         self.add_relation("Léo", "usa_wm", "Hyprland", "person", "tech")
+        self.add_relation("Hyprland", "roda_em", "Arch Linux", "tech", "tech")
         self.add_relation("Léo", "estuda", "Sistemas Distribuídos", "person", "activity")
         self.add_relation("Léo", "estuda", "Aprendizado de Máquina", "person", "activity")
         self.add_relation("Alicia", "tem_arquitetura", "Rede Neural Híbrida", "tech", "concept")
@@ -446,6 +549,11 @@ class KnowledgeGraph:
         # 2. Corrige ontologia achatada
         new_edges: list[GraphEdge] = []
         for edge in self.edges:
+            # Remove ruído conhecido ("email -> ver")
+            if edge.relation == "email" and edge.target == "ver":
+                changed = True
+                continue
+
             # Normaliza relação tem_namorada -> namorada
             if edge.source == "léo" and edge.relation == "tem_namorada":
                 edge.relation = "namorada"

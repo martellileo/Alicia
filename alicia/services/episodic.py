@@ -37,6 +37,29 @@ def _tokenize(text: str) -> set[str]:
     return {w for w in words if w not in STOPWORDS_PT}
 
 
+_SYNONYMS: dict[str, set[str]] = {
+    "faculdade": {"ifsp", "curso", "materia", "aula", "seminario", "prova", "professor"},
+    "ifsp": {"faculdade", "campus", "aula", "materia", "tcc"},
+    "tcc": {"monografia", "proposta", "vilson", "orientador", "projeto"},
+    "codigo": {"python", "script", "bug", "erro", "git", "funcao", "api"},
+    "python": {"codigo", "script", "erro", "bug"},
+    "musica": {"spotify", "tocar", "playlist", "som"},
+    "spotify": {"musica", "tocar", "playlist"},
+    "namorada": {"natalia", "nat"},
+    "natalia": {"namorada", "nat"},
+    "agenda": {"tarefa", "calendario", "evento", "lembrete", "compromisso"},
+}
+
+
+def _expand_tokens(tokens: set[str]) -> tuple[set[str], set[str]]:
+    """Retorna (tokens_exatos, tokens_expandidos_por_sinonimos)."""
+    expanded = set(tokens)
+    for tok in tokens:
+        if tok in _SYNONYMS:
+            expanded |= _SYNONYMS[tok]
+    return tokens, expanded
+
+
 class EpisodicMemory:
     """Armazena e consulta episódios passados de conversa."""
 
@@ -45,6 +68,7 @@ class EpisodicMemory:
     def __init__(self, path: Path = EPISODES_FILE) -> None:
         self.path = path
         self.episodes: list[dict[str, Any]] = self._load()
+        self._last_consolidated_len = len(self.episodes)
 
     def _load(self) -> list[dict[str, Any]]:
         if self.path.exists():
@@ -97,22 +121,34 @@ class EpisodicMemory:
             self._save()
 
     def query_relevant(self, user_text: str, top_k: int = 3, skip_recent: int = 2) -> str:
-        """Retorna os episódios passados mais relevantes para o assunto atual."""
-        q_tokens = _tokenize(user_text)
-        if not q_tokens or len(self.episodes) <= skip_recent:
+        """Busca híbrida (exata + expansão semântica + raridade de termo + recência)."""
+        q_raw = _tokenize(user_text)
+        if not q_raw or len(self.episodes) <= skip_recent:
             return ""
 
+        q_exact, q_expanded = _expand_tokens(q_raw)
         pool = self.episodes[:-skip_recent] if skip_recent > 0 else self.episodes
-        scored: list[tuple[float, dict[str, Any]]] = []
         total = len(pool)
 
+        # Frequência de documento para dar mais peso a termos específicos (estilo IDF leve)
+        df: dict[str, int] = {}
+        for ep in pool:
+            for t in set(ep.get("tokens") or []):
+                df[t] = df.get(t, 0) + 1
+
+        scored: list[tuple[float, dict[str, Any]]] = []
         for idx, ep in enumerate(pool):
             ep_tokens = set(ep.get("tokens") or [])
-            overlap = q_tokens & ep_tokens
-            if not overlap:
+            exact_hits = q_exact & ep_tokens
+            sem_hits = (q_expanded - q_exact) & ep_tokens
+            if not exact_hits and not sem_hits:
                 continue
-            # Pontuação por cobertura de palavras + leve bônus para memórias mais recentes
-            score = len(overlap) + 0.15 * (idx / max(1, total))
+            score = 0.0
+            for t in exact_hits:
+                score += 1.0 + 1.0 / (1.0 + df.get(t, 1) * 0.25)
+            for t in sem_hits:
+                score += 0.45 / (1.0 + df.get(t, 1) * 0.25)
+            score += 0.20 * (idx / max(1, total))
             scored.append((score, ep))
 
         if not scored:
@@ -125,3 +161,29 @@ class EpisodicMemory:
             lines.append(f"- [{when}] Léo: \"{ep['user']}\" -> Alicia: \"{ep['reply']}\"")
 
         return "Memória Episódica (conversas anteriores relevantes):\n" + "\n".join(lines)
+
+    def recurring_topics(self, min_count: int = 3, limit: int = 5) -> list[tuple[str, int]]:
+        """Identifica tópicos que aparecem repetidamente nos episódios recentes."""
+        counts: dict[str, int] = {}
+        for ep in self.episodes[-60:]:
+            for tok in set(ep.get("tokens") or []):
+                if len(tok) >= 4:
+                    counts[tok] = counts.get(tok, 0) + 1
+        ranked = [(k, v) for k, v in counts.items() if v >= min_count]
+        ranked.sort(key=lambda kv: kv[1], reverse=True)
+        return ranked[:limit]
+
+    def pending_consolidation_text(self, min_new: int = 6, min_count: int = 3) -> str:
+        """Retorna um resumo de episódios recorrentes prontos para consolidação no grafo."""
+        if len(self.episodes) - self._last_consolidated_len < min_new:
+            return ""
+        self._last_consolidated_len = len(self.episodes)
+        topics = [t for t, _ in self.recurring_topics(min_count=min_count, limit=3)]
+        if not topics:
+            return ""
+        lines: list[str] = []
+        for ep in self.episodes[-25:]:
+            ep_toks = set(ep.get("tokens") or [])
+            if ep_toks & set(topics):
+                lines.append(f"Léo disse: {ep.get('user', '')}")
+        return "\n".join(lines[-5:])

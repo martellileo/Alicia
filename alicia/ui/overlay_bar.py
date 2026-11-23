@@ -13,8 +13,9 @@ Três estados na mesma janela Layer-Shell:
 
 from __future__ import annotations
 
-from datetime import datetime
+from datetime import date, datetime, timedelta
 import random
+import subprocess
 import threading
 import time
 from typing import TYPE_CHECKING, Any
@@ -32,6 +33,8 @@ from alicia.agent_bridge import AgentBridge  # noqa: E402
 from alicia.services.vision import capture_screen, wants_screen_vision  # noqa: E402
 from alicia.services.agenda import AgendaService  # noqa: E402
 from alicia.services.media import MediaService  # noqa: E402
+from alicia.services.routine import RoutineTracker, get_active_window, is_coding_or_study_window  # noqa: E402
+from alicia.services.system import system_snapshot  # noqa: E402
 from alicia.ui.character import AliciaCharacter, draw_status_dots  # noqa: E402
 from alicia.ui.pages.agenda import AgendaPage  # noqa: E402
 from alicia.ui.pages.base import Page, icon, label, run_async  # noqa: E402
@@ -40,6 +43,7 @@ from alicia.ui.pages.home import HomePage  # noqa: E402
 from alicia.ui.pages.memory import MemoryPage  # noqa: E402
 from alicia.ui.pages.mind import MindPage  # noqa: E402
 from alicia.ui.pages.music import MusicPage  # noqa: E402
+from alicia.ui.pages.notes import NotesPage  # noqa: E402
 from alicia.ui.pages.pc import PcPage  # noqa: E402
 from alicia.ui.pages.settings import SettingsPage  # noqa: E402
 from alicia.ui.pages.weather import WeatherPage  # noqa: E402
@@ -92,6 +96,8 @@ class AliciaOverlayBar(Gtk.Window):
         self.character = AliciaCharacter()
         self.media = MediaService()
         self.agenda = AgendaService()
+        self.routine = RoutineTracker()
+        self._notified_ctx_tasks: set[str] = set()
 
         self.is_expanded = False
         self.is_popup_active = False
@@ -99,6 +105,7 @@ class AliciaOverlayBar(Gtk.Window):
         self.pending_action: dict[str, Any] | None = None
         self.last_media_state: dict[str, Any] | None = None
         self._media_polling = False
+        self.focus_until: float = 0.0
 
         self._last_frame = time.monotonic()
         self._frame_count = 0
@@ -119,7 +126,7 @@ class AliciaOverlayBar(Gtk.Window):
             on_action_event=lambda ev: GLib.idle_add(self._on_external_agent_event, ev)
         )
 
-        self.chat_page.add_bubble(self._startup_greeting(), is_user=False)
+        self.chat_page.add_bubble(self._startup_greeting(), is_user=False, allow_feedback=False)
         self.poll_media_now()
 
     # ---------------- saudações ----------------
@@ -251,6 +258,7 @@ class AliciaOverlayBar(Gtk.Window):
         self.home_page = HomePage(self)
         self.chat_page = ChatPage(self)
         self.agenda_page = AgendaPage(self)
+        self.notes_page = NotesPage(self)
         self.music_page = MusicPage(self)
         self.memory_page = MemoryPage(self)
         self.mind_page = MindPage(self)
@@ -262,6 +270,7 @@ class AliciaOverlayBar(Gtk.Window):
             self.home_page,
             self.chat_page,
             self.agenda_page,
+            self.notes_page,
             self.music_page,
             self.memory_page,
             self.mind_page,
@@ -384,6 +393,8 @@ class AliciaOverlayBar(Gtk.Window):
 
     def apply_stimulus(self, reward: float, anim: str, at_x: float = 0.0) -> None:
         self.brain.apply_stimulus(reward)
+        self.brain.register_interaction_stimulus(anim)
+        self.character.angry = self.brain.is_angry
         self.character.trigger(anim, at_x=at_x)
         self.sidebar.update_brain()
         self.home_page.refresh_brain_summary()
@@ -396,6 +407,12 @@ class AliciaOverlayBar(Gtk.Window):
         dt = now - self._last_frame
         self._last_frame = now
         self._frame_count += 1
+        now_angry = self.brain.is_angry
+        if self.character.angry != now_angry:
+            self.character.angry = now_angry
+            self.character._request_eyes()
+            self.home_page.refresh_brain_summary()
+            self.mind_page.refresh()
         self.character.update(dt)
 
         if self.is_expanded:
@@ -419,6 +436,57 @@ class AliciaOverlayBar(Gtk.Window):
             AgendaService.notify("Lembrete da Alicia", task.title)
             self.chat_page.add_bubble(f"🔔 Lembrete: {task.title}", is_user=False)
 
+        if self.focus_until > 0.0:
+            rem = self.focus_until - time.monotonic()
+            if rem <= 0.0:
+                self.focus_until = 0.0
+                self.character.focus_mode = False
+                run_async(
+                    lambda: subprocess.run(["noctalia", "msg", "notification-dnd-toggle"], capture_output=True, timeout=2.0),
+                    lambda _r: None,
+                )
+                AgendaService.notify("Sessão de Foco concluída!", "25 minutos completos. Hora de uma pausa rápida!")
+                self.chat_page.add_bubble("⏱️ Sessão de foco de 25 min concluída! DND desativado — quer fazer uma pausa?", is_user=False)
+                self.home_page.update_focus_label(0)
+            else:
+                self.home_page.update_focus_label(int(rem))
+
+        # A cada ~30s verifica janela ativa (modo foco visual + rotina + agenda contextual + temp CPU)
+        if self._periodic_count % 20 == 1:
+            def _check_ctx() -> tuple[bool, str | None, str]:
+                cls, title = get_active_window()
+                coding = is_coding_or_study_window(cls, title)
+                snap = system_snapshot()
+                temp = float(snap.get("cpu_temp") or 0.0)
+                thermal = "hot" if temp >= 72.0 else ("cold" if 0.0 < temp <= 45.0 else "normal")
+                tip: str | None = None
+                if coding:
+                    self.routine.record("coding")
+                    today = date.today()
+                    for item in self.agenda.combined(today, today + timedelta(days=1)):
+                        if item.get("done"):
+                            continue
+                        t_low = str(item.get("title") or "").lower()
+                        if any(k in t_low for k in ("tcc", "prova", "seminario", "seminário", "trabalho", "entrega")):
+                            key = f"{item.get('date')}:{t_low}"
+                            if key not in self._notified_ctx_tasks:
+                                self._notified_ctx_tasks.add(key)
+                                tip = f"💡 Vi que você abriu o editor/estudo — lembrete de prazo próximo: **{item['title']}** ({item.get('date')})."
+                                break
+                return coding, tip, thermal
+
+            def _on_ctx(res: tuple[bool, str | None, str] | None) -> None:
+                if res is None:
+                    return
+                coding, tip, thermal = res
+                self.character.focus_mode = (self.focus_until > 0.0) or coding
+                if time.monotonic() >= self.character.thermal_override_until:
+                    self.character.thermal_state = thermal
+                if tip:
+                    self.chat_page.add_bubble(tip, is_user=False, allow_feedback=False)
+
+            run_async(_check_ctx, _on_ctx)
+
         # A cada ~45s verifica eventos do Google Calendar nos próximos 15 min
         if self._periodic_count % 30 == 1:
             def _check_cal() -> list[dict[str, Any]]:
@@ -432,6 +500,34 @@ class AliciaOverlayBar(Gtk.Window):
 
             run_async(_check_cal, _on_alerts)
         return True
+
+    def toggle_focus_mode(self, minutes: int = 25) -> None:
+        if self.focus_until > 0.0:
+            self.focus_until = 0.0
+            self.character.focus_mode = False
+            self.home_page.update_focus_label(0)
+            run_async(
+                lambda: subprocess.run(["noctalia", "msg", "notification-dnd-toggle"], capture_output=True, timeout=2.0),
+                lambda _r: None,
+            )
+        else:
+            self.focus_until = time.monotonic() + minutes * 60.0
+            self.character.focus_mode = True
+            self.home_page.update_focus_label(minutes * 60)
+
+            def _start_focus_env() -> None:
+                try:
+                    subprocess.run(["noctalia", "msg", "notification-dnd-toggle"], capture_output=True, timeout=2.0)
+                except Exception:
+                    pass
+                try:
+                    st = self.media.get_state()
+                    if (not st or st.get("status") != "Playing") and self.media.list_players():
+                        self.media.play_pause()
+                except Exception:
+                    pass
+
+            run_async(_start_focus_env, lambda _r: self.poll_media_now(400))
 
     def poll_media_now(self, delay_ms: int = 0) -> None:
         def _trigger() -> bool:
@@ -451,6 +547,10 @@ class AliciaOverlayBar(Gtk.Window):
                     return
                 st, art, players = res
                 self.last_media_state = st
+                playing = bool(st and st.get("status") == "Playing")
+                self.character.listening_music = playing
+                if playing:
+                    self.routine.record("music")
                 self.sidebar.update_now_playing(st)
                 self.music_page.update_state(st, art, players)
                 self.home_page.update_media_preview(st, art)
@@ -533,10 +633,23 @@ class AliciaOverlayBar(Gtk.Window):
         self.sidebar.update_brain()
         self.mind_page.refresh()
         self.memory_page.refresh()
+        self.notes_page.refresh()
         self.agenda_page.external_change()
         self.home_page.refresh_brain_summary()
         self.refresh_badges()
         self.poll_media_now(400)
+
+        # Extração autônoma de fatos em background (sem travar a UI)
+        def _on_auto_facts(_added: int) -> bool:
+            self.memory_page.refresh()
+            self.home_page.refresh_brain_summary()
+            self.refresh_badges()
+            return False
+
+        self.brain.llm.extract_facts_async(
+            self.brain.last_user_text,
+            on_done=lambda n: GLib.idle_add(_on_auto_facts, n),
+        )
 
         if result.get("pending_action"):
             self._on_external_agent_event(result["pending_action"])
@@ -585,6 +698,10 @@ class AliciaOverlayBar(Gtk.Window):
 
         if not self.is_expanded:
             self._restore_collapsed_pill()
+
+        # Alertas externos (ex.: Antigravity) apenas fecham o pop-up sem focar janela nem sujar o chat
+        if action.get("action_type") in ("focus_window", "acknowledge"):
+            return
 
         def _done(feedback: str | None) -> None:
             msg = feedback or "Ação executada."

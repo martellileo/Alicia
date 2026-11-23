@@ -121,46 +121,24 @@ TOOL_DEFINITIONS: list[dict[str, Any]] = [
         "type": "function",
         "function": {
             "name": "desktop_control",
-            "description": (
-                "Controla o PC (Arch/Hyprland/Noctalia): abrir app/site/arquivo, "
-                "mudar workspace, focar/fechar/listar janelas, screenshot, clipboard, "
-                "volume, brilho, mídia, wallpaper, luz noturna, DND, clima, agenda, desempenho."
-            ),
+            "description": "Controla PC/Hyprland/Noctalia (apps, janelas, print, clipboard, volume, brilho, mídia, clima, status).",
             "parameters": {
                 "type": "object",
                 "properties": {
                     "action": {
                         "type": "string",
                         "enum": [
-                            "open_app",
-                            "open_url",
-                            "open_path",
-                            "workspace",
-                            "list_windows",
-                            "focus_window",
-                            "close_window",
-                            "screenshot",
-                            "clipboard_get",
-                            "clipboard_set",
-                            "volume_set",
-                            "volume_mute",
-                            "brightness_set",
-                            "media",
-                            "play_music",
-                            "wallpaper_next",
-                            "nightlight_toggle",
-                            "dnd_toggle",
-                            "get_status",
+                            "open_app", "open_url", "open_path", "workspace",
+                            "list_windows", "focus_window", "close_window",
+                            "screenshot", "clipboard_get", "clipboard_set",
+                            "volume_set", "volume_mute", "brightness_set",
+                            "media", "play_music", "wallpaper_next",
+                            "nightlight_toggle", "dnd_toggle", "get_status",
                         ],
                     },
                     "target": {
                         "type": "string",
-                        "description": (
-                            "Nome do app, URL, caminho, nº do workspace, título da janela, "
-                            "texto p/ clipboard, valor 0-100, play-pause/next/previous, "
-                            "nome da música/artista para play_music, "
-                            "ou weather/calendar/audio/system/hyprland para get_status."
-                        ),
+                        "description": "App, URL, caminho, workspace, janela, volume/brilho 0-100, música, ou weather/calendar/audio/system/hyprland.",
                     },
                 },
                 "required": ["action"],
@@ -171,31 +149,18 @@ TOOL_DEFINITIONS: list[dict[str, Any]] = [
         "type": "function",
         "function": {
             "name": "file_manager",
-            "description": (
-                "Gerencia arquivos e pastas em /home/martelli: listar, ler, buscar por nome, "
-                "buscar texto dentro, criar pasta, criar/salvar arquivo, mover/renomear, apagar (com confirmação)."
-            ),
+            "description": "Gerencia arquivos/pastas em /home/martelli (delete pede confirmação).",
             "parameters": {
                 "type": "object",
                 "properties": {
                     "op": {
                         "type": "string",
-                        "enum": [
-                            "list",
-                            "read",
-                            "search",
-                            "grep",
-                            "mkdir",
-                            "write",
-                            "move",
-                            "delete",
-                        ],
+                        "enum": ["list", "read", "search", "grep", "mkdir", "write", "move", "delete"],
                     },
-                    "path": {"type": "string", "description": "Caminho do arquivo/pasta ou termo de busca."},
-                    "dest_or_content": {
-                        "type": "string",
-                        "description": "Conteúdo do arquivo (write), destino (move) ou padrão de texto (grep).",
-                    },
+                    "path": {"type": "string", "description": "Caminho ou termo de busca."},
+                    "dest_or_content": {"type": "string", "description": "Conteúdo (write), destino (move) ou padrão (grep)."},
+                    "page_start": {"type": "integer", "description": "Página inicial opcional para PDFs (1-indexed)."},
+                    "page_end": {"type": "integer", "description": "Página final opcional para PDFs."},
                 },
                 "required": ["op", "path"],
             },
@@ -205,15 +170,11 @@ TOOL_DEFINITIONS: list[dict[str, Any]] = [
         "type": "function",
         "function": {
             "name": "run_shell",
-            "description": (
-                "Executa comando bash no Arch Linux. Comandos de leitura (df, free, ls, ps, pacman -Qs, "
-                "ip, git status, gh repo list, gh pr list, gh issue list, gh status) rodam na hora; "
-                "comandos que alteram o sistema pedem confirmação ao usuário."
-            ),
+            "description": "Executa bash no Arch (leitura/git/gh repo list --limit 50 rodam direto; alterações pedem confirmação).",
             "parameters": {
                 "type": "object",
                 "properties": {
-                    "command": {"type": "string", "description": "Comando bash a executar."},
+                    "command": {"type": "string", "description": "Comando bash."},
                 },
                 "required": ["command"],
             },
@@ -223,27 +184,18 @@ TOOL_DEFINITIONS: list[dict[str, Any]] = [
         "type": "function",
         "function": {
             "name": "knowledge_graph",
-            "description": (
-                "Gerencia o Grafo de Conhecimento pessoal da Alicia sobre o usuário e o ambiente. "
-                "IMPORTANTE PARA A ONTOLOGIA: Cada entidade deve ser um nó independente e relacionar-se de forma encadeada. "
-                "Por exemplo, se a namorada do Léo é Natalia e o apelido dela é Nat, adicione fatos encadeados: "
-                "1. source='Léo', relation='namorada', target='Natalia', category='person' "
-                "2. source='Natalia', relation='apelido', target='Nat', category='person' "
-                "NUNCA crie relações achatadas ou redundantes no Léo como 'Léo -> namorada_apelido -> Nat' "
-                "e nunca use artigos no nome dos nós (use 'Nat', nunca 'A Nat')."
-            ),
+            "description": "Grafo de Conhecimento da Alicia. Encadeie atributos na entidade certa (ex: Léo->namorada->Natalia, Natalia->apelido->Nat), sem artigos.",
             "parameters": {
                 "type": "object",
                 "properties": {
                     "op": {
                         "type": "string",
                         "enum": ["add_fact", "query_entity", "list_all", "delete_fact", "delete_node"],
-                        "description": "Operação no grafo de conhecimento.",
                     },
-                    "source": {"type": "string", "description": "Entidade de origem (ex: 'Léo', 'Natalia', 'Arch Linux')."},
-                    "relation": {"type": "string", "description": "Relação semântica (ex: 'namorada', 'apelido', 'mora_em', 'estuda', 'gosta_de', 'usa', 'criador_de')."},
-                    "target": {"type": "string", "description": "Entidade de destino (ex: 'Natalia', 'Nat', 'Presidente Epitácio', 'Python')."},
-                    "category": {"type": "string", "description": "Categoria: person, place, tech, preference, activity, project, concept."},
+                    "source": {"type": "string", "description": "Origem (ex: Léo, Natalia)."},
+                    "relation": {"type": "string", "description": "Relação (ex: namorada, apelido, mora_em, usa)."},
+                    "target": {"type": "string", "description": "Destino."},
+                    "category": {"type": "string", "description": "person|place|tech|preference|activity|project|concept"},
                 },
                 "required": ["op"],
             },
@@ -253,29 +205,96 @@ TOOL_DEFINITIONS: list[dict[str, Any]] = [
         "type": "function",
         "function": {
             "name": "agenda_tasks",
-            "description": (
-                "Gerencia a Agenda do Léo (eventos do Google Calendar + tarefas e lembretes locais da Alicia). "
-                "Permite criar uma tarefa/lembrete (add_task), listar compromissos e tarefas (list), "
-                "concluir uma tarefa (complete_task) ou excluir (delete_task)."
-            ),
+            "description": "Agenda do Léo (Google Calendar + tarefas/lembretes locais).",
             "parameters": {
                 "type": "object",
                 "properties": {
                     "op": {
                         "type": "string",
                         "enum": ["add_task", "list", "complete_task", "delete_task"],
-                        "description": "Operação na agenda.",
                     },
-                    "text": {
-                        "type": "string",
-                        "description": "Texto natural ou título da tarefa (ex: 'estudar sistemas distribuídos amanhã 14h' ou 'comprar café').",
-                    },
+                    "text": {"type": "string", "description": "Descrição da tarefa/lembrete."},
+                },
+                "required": ["op"],
+            },
+        },
+    },
+    {
+        "type": "function",
+        "function": {
+            "name": "notes_vault",
+            "description": "Notas Markdown da Alicia (~/Documentos/AliciaNotas) para resumos de estudos, aulas, PDFs e TCC com tags e [[links]].",
+            "parameters": {
+                "type": "object",
+                "properties": {
+                    "op": {"type": "string", "enum": ["save", "read", "list", "search"]},
+                    "title": {"type": "string", "description": "Título da nota (para save/read)."},
+                    "content": {"type": "string", "description": "Conteúdo Markdown (para save)."},
+                    "tags": {"type": "array", "items": {"type": "string"}, "description": "Tags opcionais (ex: ['tcc', 'sistemas_distribuidos'])."},
+                    "links": {"type": "array", "items": {"type": "string"}, "description": "Links [[nota]] relacionados."},
+                    "query": {"type": "string", "description": "Termo de busca (para search)."},
                 },
                 "required": ["op"],
             },
         },
     },
 ]
+
+_TOOLS_BY_NAME = {t["function"]["name"]: t for t in TOOL_DEFINITIONS}
+
+
+def select_tools_for_query(user_text: str) -> list[dict[str, Any]] | None:
+    """
+    Tool Pruning (Ponytail-style): envia apenas os schemas de ferramentas necessários
+    para a mensagem atual. Perguntas conceituais/conversacionais vão com None (0 tokens de schema).
+    """
+    import unicodedata
+    norm = "".join(
+        c for c in unicodedata.normalize("NFD", user_text.lower()) if unicodedata.category(c) != "Mn"
+    )
+    chosen: list[str] = []
+
+    if any(k in norm for k in (
+        "abr", "fech", "app", "programa", "site", "url", "link", "workspace", "janela",
+        "print", "screenshot", "clipboard", "area de transferencia", "volume", "som", "mut",
+        "brilho", "music", "spotify", "toca", "toque", "pausa", "proxima", "wallpaper",
+        "luz noturna", "nao perturbe", "dnd", "clima", "tempo", "previs", "bateria", "cpu", "ram", "pc",
+    )):
+        chosen.append("desktop_control")
+
+    if any(k in norm for k in (
+        "arquiv", "pasta", "diretor", "ler ", "leia ", "cria", "crie", "salvar", "salve",
+        "mover", "apaga", "deleta", "busca", "procur", "download", "document", "/home", "~/",
+    )):
+        chosen.append("file_manager")
+
+    if any(k in norm for k in (
+        "comand", "terminal", "bash", "shell", "process", "pacman", "yay", "systemctl",
+        "git", "github", "repo", "pr ", "issue", "ip ", "disco", "porta", "script",
+        "rodar", "roda ", "execut", "configur", "instal", "integr", "faca isso", "faz isso",
+    )):
+        chosen.append("run_shell")
+
+    if any(k in norm for k in (
+        "lembr", "salva", "salv", "guard", "esquec", "memori", "grafo", "namorada",
+        "amig", "famili", "gosto", "usuario", "perfil", "meu nome", "quem e ",
+    )):
+        chosen.append("knowledge_graph")
+
+    if any(k in norm for k in (
+        "taref", "lembr", "agend", "calend", "compromiss", "reuni", "prova", "aula",
+        "amanha", "hoje", "conclu", "fazer", "pendente", "evento", "briefing",
+    )):
+        chosen.append("agenda_tasks")
+
+    if any(k in norm for k in (
+        "nota", "anot", "resum", "obsidian", "second brain", "caderno", "estud", "tcc", "revis", "briefing",
+    )):
+        chosen.append("notes_vault")
+
+    if not chosen:
+        return None
+    return [_TOOLS_BY_NAME[name] for name in chosen if name in _TOOLS_BY_NAME]
 
 
 # ==============================================================================
@@ -481,7 +500,14 @@ def _exec_file_manager(args: dict[str, Any]) -> tuple[str, dict[str, Any] | None
         p = _expand_path(raw_path)
         if not p.exists() or not p.is_file():
             return f"Arquivo não encontrado: {p}", None
-        return read_file_snippet(p, max_chars=2500), None
+        p_start = args.get("page_start")
+        p_end = args.get("page_end")
+        return read_file_snippet(
+            p,
+            max_chars=2500,
+            page_start=int(p_start) if isinstance(p_start, int) else None,
+            page_end=int(p_end) if isinstance(p_end, int) else None,
+        ), None
 
     if op == "search":
         found = search_files_in_home(raw_path, max_results=12)
@@ -659,6 +685,40 @@ def _exec_agenda_tasks(args: dict[str, Any]) -> tuple[str, dict[str, Any] | None
     return ag.summary_for_llm(days=7), None
 
 
+def _exec_notes_vault(args: dict[str, Any]) -> tuple[str, dict[str, Any] | None]:
+    from alicia.services.notes import list_notes, read_note, save_note, search_notes
+
+    op = (args.get("op") or "list").strip()
+    if op == "save":
+        title = (args.get("title") or "").strip()
+        content = (args.get("content") or "").strip()
+        if not title or not content:
+            return "Informe title e content para salvar a nota.", None
+        p = save_note(
+            title=title,
+            content=content,
+            tags=args.get("tags") if isinstance(args.get("tags"), list) else None,
+            links=args.get("links") if isinstance(args.get("links"), list) else None,
+        )
+        return f"Nota salva em Markdown: {p}", None
+    if op == "read":
+        title = (args.get("title") or args.get("query") or "").strip()
+        txt = read_note(title) if title else None
+        return txt or f"Nota '{title}' não encontrada em AliciaNotas.", None
+    if op == "search":
+        q = (args.get("query") or args.get("title") or "").strip()
+        hits = search_notes(q)
+        if not hits:
+            return f"Nenhuma nota encontrada para '{q}'.", None
+        return "\n".join(f"- {h['title']} ({h['path']}): {h['snippet'][:180]}" for h in hits), None
+    items = list_notes(limit=15)
+    if not items:
+        return "Nenhuma nota salva ainda em ~/Documentos/AliciaNotas.", None
+    return "Notas em AliciaNotas:\n" + "\n".join(
+        f"- {it['title']} {it['tags']} ({it['mtime']})" for it in items
+    ), None
+
+
 def execute_tool_call(
     name: str,
     raw_args: str | dict[str, Any],
@@ -684,6 +744,8 @@ def execute_tool_call(
             return _exec_knowledge_graph(args, graph=graph)
         if name == "agenda_tasks":
             return _exec_agenda_tasks(args)
+        if name == "notes_vault":
+            return _exec_notes_vault(args)
         return f"Ferramenta desconhecida: {name}", None
     except Exception as exc:
         return f"Erro ao executar {name}: {exc}", None

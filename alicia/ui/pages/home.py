@@ -11,6 +11,7 @@ gi.require_version("Gtk", "3.0")
 from gi.repository import Gtk  # noqa: E402
 
 from alicia.services.agenda import day_label  # noqa: E402
+from alicia.services.briefing import build_daily_briefing  # noqa: E402
 from alicia.services.system import system_snapshot, weather_snapshot  # noqa: E402
 from alicia.ui.avatar import AvatarWidget  # noqa: E402
 from alicia.ui.pages.base import Page, card, clear_box, clickable, icon, label, run_async  # noqa: E402
@@ -45,9 +46,23 @@ class HomePage(Page):
         self.greet_lbl = label(app.startup_greeting_title(), "hero-greeting", wrap=True)
         self.sub_lbl = label(app.startup_greeting_sub(), "hero-sub", wrap=True, max_chars=28)
         self.mood_lbl = label("", "muted")
+        self.briefing_lbl = label("Carregando briefing do dia…", "muted", ellipsize=True, max_chars=24)
         hero_col.pack_start(self.greet_lbl, False, False, 0)
         hero_col.pack_start(self.sub_lbl, False, False, 0)
-        hero_col.pack_start(self.mood_lbl, False, False, 2)
+        hero_col.pack_start(self.mood_lbl, False, False, 1)
+        hero_col.pack_start(self.briefing_lbl, False, False, 1)
+
+        brief_row = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=6)
+        btn_brief = Gtk.Button(label="briefing")
+        btn_brief.get_style_context().add_class("ghost-btn")
+        btn_brief.connect("clicked", lambda _b: self._open_briefing_in_chat())
+        brief_row.pack_start(btn_brief, False, False, 0)
+
+        self.btn_focus = Gtk.Button(label="foco 25m")
+        self.btn_focus.get_style_context().add_class("ghost-btn")
+        self.btn_focus.connect("clicked", lambda _b: self.app.toggle_focus_mode(25))
+        brief_row.pack_start(self.btn_focus, False, False, 0)
+        hero_col.pack_start(brief_row, False, False, 2)
         hero.pack_start(hero_col, True, True, 0)
         top_row.pack_start(hero, True, True, 0)
 
@@ -178,7 +193,32 @@ class HomePage(Page):
     def reload_cards(self) -> None:
         run_async(weather_snapshot, self._on_wx)
         run_async(system_snapshot, self._on_sys)
+        run_async(lambda: build_daily_briefing(self.app.agenda, self.app.brain.llm.episodic), self._on_briefing)
         self._load_agenda_preview()
+
+    def _on_briefing(self, data: dict[str, Any] | None) -> None:
+        if not data:
+            return
+        self._last_briefing_prompt = data.get("prompt_for_chat", "")
+        self.briefing_lbl.set_text(data.get("summary", ""))
+
+    def _open_briefing_in_chat(self) -> None:
+        prompt = getattr(self, "_last_briefing_prompt", "") or (
+            "Me dê um briefing rápido de hoje com base na minha agenda, tarefas e notas."
+        )
+        self.app.chat_entry.set_text(prompt)
+        self.app._on_send_message()
+
+    def update_focus_label(self, remaining_secs: int) -> None:
+        if remaining_secs <= 0:
+            self.btn_focus.set_label("foco 25m")
+            self.btn_focus.get_style_context().remove_class("popup-btn-confirm")
+            self.btn_focus.get_style_context().add_class("ghost-btn")
+        else:
+            mm, ss = divmod(remaining_secs, 60)
+            self.btn_focus.set_label(f"⏱ {mm:02d}:{ss:02d}")
+            self.btn_focus.get_style_context().remove_class("ghost-btn")
+            self.btn_focus.get_style_context().add_class("popup-btn-confirm")
 
     def _on_wx(self, data: dict[str, Any] | None) -> None:
         if not data:

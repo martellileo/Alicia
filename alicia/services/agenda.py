@@ -73,6 +73,19 @@ def parse_natural_task(text: str, base_day: date | None = None) -> Task:
             due_time = f"{hh:02d}:{mm:02d}"
             _cut(m)
 
+    m_rel = re.search(r"\bdaqui\s+a\s+(pouco|(\d+)\s*(min(?:uto)?s?|h(?:oras?)?))\b", low)
+    if m_rel:
+        if m_rel.group(1) == "pouco":
+            target_dt = datetime.now() + timedelta(minutes=30)
+        else:
+            amt = int(m_rel.group(2))
+            unit = m_rel.group(3)
+            delta = timedelta(hours=amt) if unit.startswith("h") else timedelta(minutes=amt)
+            target_dt = datetime.now() + delta
+        due_date = target_dt.date()
+        due_time = target_dt.strftime("%H:%M")
+        _cut(m_rel)
+
     m = re.search(r"\s(hoje|amanhã|amanha|depois de amanhã|depois de amanha)\b", low)
     if m:
         word = m.group(1)
@@ -159,6 +172,15 @@ class AgendaService:
 
     def add_from_text(self, text: str, base_day: date | None = None) -> Task:
         task = parse_natural_task(text, base_day)
+        norm_title = re.sub(r"\s+", " ", task.title.strip().lower())
+        for existing in self.tasks:
+            if not existing.done and re.sub(r"\s+", " ", existing.title.strip().lower()) == norm_title:
+                if task.due_date and not existing.due_date:
+                    existing.due_date = task.due_date
+                if task.due_time and not existing.due_time:
+                    existing.due_time = task.due_time
+                self.save()
+                return existing
         self.tasks.append(task)
         self.save()
         return task

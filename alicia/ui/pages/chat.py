@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import re
 import time
 from typing import TYPE_CHECKING
 
@@ -16,6 +17,24 @@ from alicia.ui.pages.base import Page  # noqa: E402
 
 if TYPE_CHECKING:
     from alicia.ui.overlay_bar import AliciaOverlayBar
+
+
+def _md_to_pango(text: str) -> str:
+    """Converte Markdown básico (###, **, *, `) para Pango Markup seguro."""
+    lines_out: list[str] = []
+    for raw_line in text.splitlines():
+        m_hdr = re.match(r"^#{1,4}\s+(.+)$", raw_line.strip())
+        if m_hdr:
+            esc = GLib.markup_escape_text(m_hdr.group(1).strip())
+            esc = re.sub(r"\*\*(.+?)\*\*", r"<b>\1</b>", esc)
+            lines_out.append(f"<b>{esc}</b>")
+            continue
+        esc = GLib.markup_escape_text(raw_line)
+        esc = re.sub(r"`([^`]+)`", r"<tt>\1</tt>", esc)
+        esc = re.sub(r"\*\*(.+?)\*\*", r"<b>\1</b>", esc)
+        esc = re.sub(r"(?<!\*)\*([^*]+)\*(?!\*)", r"<i>\1</i>", esc)
+        lines_out.append(esc)
+    return "\n".join(lines_out)
 
 
 class ChatPage(Page):
@@ -81,21 +100,60 @@ class ChatPage(Page):
     def hide_action(self) -> None:
         self.inline_action_box.hide()
 
-    def add_bubble(self, text: str, is_user: bool) -> None:
+    def add_bubble(self, text: str, is_user: bool, allow_feedback: bool = True) -> None:
         self.message_count += 1
         row = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL)
-        lbl = Gtk.Label(label=text)
+        lbl = Gtk.Label()
         lbl.set_line_wrap(True)
         lbl.set_line_wrap_mode(Pango.WrapMode.WORD_CHAR)
         lbl.set_max_width_chars(56)
         lbl.set_xalign(0.0)
         lbl.set_selectable(True)
         if is_user:
+            lbl.set_text(text)
             lbl.get_style_context().add_class("bubble-question")
             row.pack_end(lbl, False, False, 0)
         else:
+            try:
+                lbl.set_markup(_md_to_pango(text))
+            except Exception:
+                lbl.set_text(text)
             lbl.get_style_context().add_class("bubble-response")
-            row.pack_start(lbl, False, False, 0)
+            col = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=2)
+            col.pack_start(lbl, False, False, 0)
+            if allow_feedback:
+                pulse_snap = self.app.brain.snapshot_last_pulse()
+                fb_row = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=2)
+                b_up = Gtk.Button(label="👍")
+                b_up.set_tooltip_text(f"Gostei desse estilo ({pulse_snap.get('topic', 'geral')})")
+                b_up.get_style_context().add_class("chat-fb-btn")
+
+                b_dn = Gtk.Button(label="👎")
+                b_dn.set_tooltip_text(f"Ajustar estilo/tamanho em {pulse_snap.get('topic', 'geral')}")
+                b_dn.get_style_context().add_class("chat-fb-btn")
+
+                status_lbl = Gtk.Label(label="")
+                status_lbl.get_style_context().add_class("muted")
+
+                def _vote(reward: float, chosen_btn: Gtk.Button, css_cls: str, anim: str, msg: str) -> None:
+                    self.app.brain.apply_stimulus(reward, pulse_snapshot=pulse_snap)
+                    self.app.character.trigger(anim)
+                    self.app.sidebar.update_brain()
+                    self.app.home_page.refresh_brain_summary()
+                    self.app.mind_page.refresh()
+                    chosen_btn.get_style_context().add_class(css_cls)
+                    b_up.set_sensitive(False)
+                    b_dn.set_sensitive(False)
+                    status_lbl.set_text(msg)
+
+                b_up.connect("clicked", lambda _b: _vote(0.9, b_up, "chat-fb-up", "cuddle", "reforçado"))
+                b_dn.connect("clicked", lambda _b: _vote(-1.0, b_dn, "chat-fb-down", "bonk", "ajustado"))
+
+                fb_row.pack_start(b_up, False, False, 0)
+                fb_row.pack_start(b_dn, False, False, 0)
+                fb_row.pack_start(status_lbl, False, False, 4)
+                col.pack_start(fb_row, False, False, 0)
+            row.pack_start(col, False, False, 0)
         self.messages_box.pack_start(row, False, False, 0)
         row.show_all()
         self.request_scroll()

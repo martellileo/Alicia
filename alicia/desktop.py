@@ -503,14 +503,15 @@ def try_execute_desktop_command(user_text: str) -> str | None:
 
     # --- 3. MÍDIA (BUSCA NO SPOTIFY / PLAY / PAUSE / NEXT / PREVIOUS) ---
     m_song = re.search(
-        r"(?:coloc[ae]\s+(?:pra|para)\s+tocar|bot[ae]\s+(?:pra|para)\s+tocar|toc(?:a|ar|que)|ouvir|reproduz(?:a|ir)?)\s+(?:a\s+musica\s+|o\s+som\s+)?(.+?)(?:\s+no\s+spotify|\s+no\s+player)?$",
+        r"(?:coloc[ae]\s+(?:pra|para)\s+tocar|bot[ae]\s+(?:pra|para)\s+tocar|toc(?:a|ar)|toque|ouvir|reproduz(?:a|ir)?)\s+(?:a\s+musica\s+|o\s+som\s+)?(.+?)(?:\s+no\s+(?:meu\s+)?spotify|\s+no\s+player)?$",
         user_text.strip(),
         flags=re.IGNORECASE,
     )
     if m_song:
-        candidate_song = m_song.group(1).strip(" .,!?\"'")
-        if candidate_song.lower() not in (
-            "musica", "música", "midia", "mídia", "spotify", "algo", "alguma coisa", "o spotify", "a musica", "a música"
+        candidate_song = re.sub(r"^(?:ela|essa|a\s+musica)\s+", "", m_song.group(1).strip(" .,!?\"'"), flags=re.IGNORECASE)
+        candidate_song = candidate_song.replace('"', "").replace("'", "").strip()
+        if candidate_song and candidate_song.lower() not in (
+            "musica", "música", "midia", "mídia", "spotify", "algo", "alguma coisa", "o spotify", "a musica", "a música", "pra tocar", "para tocar"
         ):
             from alicia.services.media import MediaService
 

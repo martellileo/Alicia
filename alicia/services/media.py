@@ -227,6 +227,11 @@ class MediaService:
             timeout=3.0,
         )
         if code == 0 and track_id:
+            # Se o Spotify acabou de abrir, garante que iniciou o playback; senão tenta Play()
+            time.sleep(0.5)
+            _, st = _run(["playerctl", "-p", "spotify", "status"])
+            if st != "Playing":
+                _run(["playerctl", "-p", "spotify", "play"])
             return True, f"Tocando '{title}' no Spotify! 🎵"
         if code == 0:
             return True, f"Abri a busca por '{clean_q}' no Spotify!"

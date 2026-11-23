@@ -102,8 +102,7 @@ class AgentBridge:
                         "source": "Antigravity",
                         "title": "Aguardando sua escolha",
                         "description": q_text[:90],
-                        "action_type": "focus_window",
-                        "window_match": "Antigravity",
+                        "action_type": "acknowledge",
                     }
                 )
             elif "write_file" in name and isinstance(args, dict) and args.get("ArtifactMetadata", {}).get("RequestFeedback"):
@@ -113,42 +112,9 @@ class AgentBridge:
                         "source": "Antigravity",
                         "title": "Plano pronto p/ aprovar",
                         "description": summary[:90],
-                        "action_type": "focus_window",
-                        "window_match": "Antigravity",
+                        "action_type": "acknowledge",
                     }
                 )
-            elif "run_command" in name and isinstance(args, dict):
-                cmd_str = args.get("CommandLine") or args.get("toolSummary") or "Comando no terminal"
-                # Aguarda 1.2s: se o comando estiver aguardando aprovação do usuário no Antigravity, dispara o pop-up
-                threading.Thread(
-                    target=self._alert_if_command_waiting,
-                    args=(cmd_str,),
-                    daemon=True,
-                ).start()
-
-    def _alert_if_command_waiting(self, cmd_str: str) -> None:
-        time.sleep(1.2)
-        try:
-            for p in self._antigravity_dir.glob("*/.system_generated/logs/transcript.jsonl"):
-                if (time.time() - p.stat().st_mtime) > 30:
-                    continue
-                lines = p.read_text(encoding="utf-8", errors="ignore").splitlines()
-                if not lines:
-                    continue
-                last = json.loads(lines[-1])
-                if last.get("type") == "PLANNER_RESPONSE":
-                    self.on_action_event(
-                        {
-                            "source": "Antigravity",
-                            "title": "Comando aguarda permissão",
-                            "description": str(cmd_str)[:90],
-                            "action_type": "focus_window",
-                            "window_match": "Antigravity",
-                        }
-                    )
-                    return
-        except Exception:
-            pass
 
     def _run_http_server(self) -> None:
         bridge = self

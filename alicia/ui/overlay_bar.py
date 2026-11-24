@@ -59,8 +59,8 @@ class AliciaOverlayBar(Gtk.Window):
     COLLAPSED_H = 26
     POPUP_W = 285
     POPUP_H = 98
-    EXPANDED_W = 820
-    EXPANDED_H = 500
+    EXPANDED_W = 1354
+    EXPANDED_H = 520
 
     MARGIN_LEFT = 6
     MARGIN_TOP = 4
@@ -333,13 +333,20 @@ class AliciaOverlayBar(Gtk.Window):
         self.global_action_bar.pack_end(g_ok, False, False, 0)
         content_col.pack_start(self.global_action_bar, False, False, 0)
 
-        # Stack de páginas
+        # Stack de páginas (isolado em ScrolledWindow para travar o tamanho da janela)
         self.stack = Gtk.Stack()
+        self.stack.set_homogeneous(False)
         self.stack.set_transition_type(Gtk.StackTransitionType.CROSSFADE)
         self.stack.set_transition_duration(150)
         for p in page_list:
             self.stack.add_named(p, p.name)
-        content_col.pack_start(self.stack, True, True, 0)
+        stack_scroll = Gtk.ScrolledWindow()
+        stack_scroll.set_policy(Gtk.PolicyType.AUTOMATIC, Gtk.PolicyType.AUTOMATIC)
+        stack_scroll.set_propagate_natural_width(False)
+        stack_scroll.set_propagate_natural_height(False)
+        stack_scroll.get_style_context().add_class("cleo-scroll")
+        stack_scroll.add(self.stack)
+        content_col.pack_start(stack_scroll, True, True, 0)
 
         # Barra de mensagem fixa no rodapé (disponível em todas as telas)
         chat_bar = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=8)

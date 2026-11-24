@@ -26,8 +26,18 @@ class WeatherPage(Page):
         super().__init__(app)
         self.data: dict[str, Any] | None = None
 
+        scroll = Gtk.ScrolledWindow()
+        scroll.set_policy(Gtk.PolicyType.NEVER, Gtk.PolicyType.AUTOMATIC)
+        scroll.set_propagate_natural_width(False)
+        scroll.set_propagate_natural_height(False)
+        scroll.get_style_context().add_class("cleo-scroll")
+        content = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=8)
+        content.set_margin_end(4)
+        scroll.add(content)
+        self.pack_start(scroll, True, True, 0)
+
         top = Gtk.Box(spacing=10)
-        self.pack_start(top, False, False, 0)
+        content.pack_start(top, False, False, 0)
 
         self.now_card = card(spacing=16, orientation=Gtk.Orientation.HORIZONTAL)
         self.now_icon = icon("\ue312", "icon-xl", "accent")
@@ -52,14 +62,14 @@ class WeatherPage(Page):
         self.hourly_box = Gtk.Box(spacing=0)
         self.hourly_box.set_homogeneous(True)
         hourly_card.pack_start(self.hourly_box, False, False, 2)
-        self.pack_start(hourly_card, False, False, 0)
+        content.pack_start(hourly_card, False, False, 0)
 
         daily_card = card(spacing=2)
         daily_card.pack_start(label("PRÓXIMOS 7 DIAS", "card-title"), False, False, 0)
         self.daily_box = Gtk.Box(spacing=0)
         self.daily_box.set_homogeneous(True)
         daily_card.pack_start(self.daily_box, True, True, 2)
-        self.pack_start(daily_card, True, True, 0)
+        content.pack_start(daily_card, True, True, 0)
 
     def get_subtitle(self) -> str:
         d = self.data

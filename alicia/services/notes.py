@@ -8,6 +8,7 @@ entre matérias/projetos, mantendo um SCHEMA.md com as convenções do vault.
 from __future__ import annotations
 
 from datetime import datetime
+import json
 from pathlib import Path
 import re
 import unicodedata
@@ -32,6 +33,69 @@ def get_notes_dir() -> Path:
             encoding="utf-8",
         )
     return vault
+
+
+def _load_meta() -> dict[str, Any]:
+    meta_file = get_notes_dir() / ".notes_meta.json"
+    if meta_file.exists():
+        try:
+            data = json.loads(meta_file.read_text(encoding="utf-8"))
+            if isinstance(data, dict):
+                return data
+        except Exception:
+            pass
+    return {"done": []}
+
+
+def _save_meta(meta: dict[str, Any]) -> None:
+    try:
+        meta_file = get_notes_dir() / ".notes_meta.json"
+        meta_file.write_text(json.dumps(meta, ensure_ascii=False, indent=2), encoding="utf-8")
+    except Exception:
+        pass
+
+
+def toggle_note_done(slug: str) -> bool:
+    meta = _load_meta()
+    done_list = list(meta.get("done") or [])
+    if slug in done_list:
+        done_list = [s for s in done_list if s != slug]
+        new_state = False
+    else:
+        done_list.append(slug)
+        new_state = True
+    meta["done"] = done_list
+    _save_meta(meta)
+    return new_state
+
+
+def delete_note(slug: str) -> bool:
+    vault = get_notes_dir()
+    p = vault / f"{slug}.md"
+    removed = False
+    if p.exists() and p.is_file():
+        p.unlink()
+        removed = True
+    meta = _load_meta()
+    done_list = [s for s in (meta.get("done") or []) if s != slug]
+    meta["done"] = done_list
+    _save_meta(meta)
+    return removed
+
+
+def clear_done_notes() -> int:
+    vault = get_notes_dir()
+    meta = _load_meta()
+    done_list = list(meta.get("done") or [])
+    count = 0
+    for slug in done_list:
+        p = vault / f"{slug}.md"
+        if p.exists() and p.is_file():
+            p.unlink()
+            count += 1
+    meta["done"] = []
+    _save_meta(meta)
+    return count
 
 
 def _slugify(title: str) -> str:
@@ -77,6 +141,7 @@ def save_note(
 
 def list_notes(limit: int = 20) -> list[dict[str, Any]]:
     vault = get_notes_dir()
+    done_set = set(_load_meta().get("done") or [])
     files = sorted(
         (p for p in vault.glob("*.md") if p.name != "SCHEMA.md"),
         key=lambda p: p.stat().st_mtime,
@@ -98,8 +163,10 @@ def list_notes(limit: int = 20) -> list[dict[str, Any]]:
                 "tags": tags_line.replace("Tags:", "").strip(),
                 "path": str(p),
                 "mtime": datetime.fromtimestamp(p.stat().st_mtime).strftime("%d/%m %H:%M"),
+                "done": p.stem in done_set,
             }
         )
+    out.sort(key=lambda item: bool(item["done"]))
     return out
 
 

@@ -113,33 +113,6 @@ class AgendaPage(Page):
         info.pack_start(g_row, False, False, 0)
         right.pack_start(info, False, False, 0)
 
-        # Card Pomodoro / Foco
-        self._pomo_focus = True
-        self._pomo_running = False
-        self._pomo_secs = 25 * 60
-        pomo = card(spacing=4)
-        p_head = Gtk.Box(spacing=6)
-        p_head.pack_start(icon("\uf017", "accent"), False, False, 0)
-        self.pomo_title = label("FOCO (25 MIN)", "card-title")
-        p_head.pack_start(self.pomo_title, False, False, 0)
-        pomo.pack_start(p_head, False, False, 0)
-
-        p_row = Gtk.Box(spacing=8)
-        self.pomo_lbl = label("25:00", "card-value")
-        p_row.pack_start(self.pomo_lbl, True, True, 0)
-        self.pomo_btn = Gtk.Button(label="iniciar")
-        self.pomo_btn.get_style_context().add_class("popup-btn-confirm")
-        self.pomo_btn.connect("clicked", lambda _b: self._toggle_pomo())
-        p_row.pack_start(self.pomo_btn, False, False, 0)
-        p_rst = Gtk.Button(label="↺")
-        p_rst.set_tooltip_text("Resetar timer")
-        p_rst.get_style_context().add_class("ghost-btn")
-        p_rst.connect("clicked", lambda _b: self._reset_pomo())
-        p_row.pack_start(p_rst, False, False, 0)
-        pomo.pack_start(p_row, False, False, 0)
-        right.pack_start(pomo, False, False, 0)
-        GLib.timeout_add_seconds(1, self._tick_pomo)
-
     # ---------------- ciclo de vida ----------------
 
     def badge(self) -> str:
@@ -360,40 +333,3 @@ class AgendaPage(Page):
         self.app.agenda.reload()
         if self.visible_now:
             self.reload()
-
-    # ---------------- pomodoro / foco ----------------
-
-    def _toggle_pomo(self) -> None:
-        self._pomo_running = not self._pomo_running
-        self.pomo_btn.set_label("pausar" if self._pomo_running else "iniciar")
-
-    def _reset_pomo(self) -> None:
-        self._pomo_running = False
-        self._pomo_focus = True
-        self._pomo_secs = 25 * 60
-        self.pomo_title.set_text("FOCO (25 MIN)")
-        self.pomo_lbl.set_text("25:00")
-        self.pomo_btn.set_label("iniciar")
-
-    def _tick_pomo(self) -> bool:
-        if not self._pomo_running:
-            return True
-        self._pomo_secs -= 1
-        if self._pomo_secs <= 0:
-            if self._pomo_focus:
-                AgendaService.notify("Foco concluído!", "25 minutos completos. Hora de uma pausa de 5 min!")
-                self.app.chat_page.add_bubble("🍅 Ciclo de foco (25 min) concluído! Que tal uma pausa de 5 minutos?", is_user=False)
-                self._pomo_focus = False
-                self._pomo_secs = 5 * 60
-                self.pomo_title.set_text("PAUSA (5 MIN)")
-            else:
-                AgendaService.notify("Pausa encerrada!", "Pronto para voltar ao foco de 25 min?")
-                self.app.chat_page.add_bubble("⚡ Pausa de 5 minutos encerrada! Pronto para o próximo bloco de foco?", is_user=False)
-                self._pomo_focus = True
-                self._pomo_secs = 25 * 60
-                self.pomo_title.set_text("FOCO (25 MIN)")
-            self._pomo_running = False
-            self.pomo_btn.set_label("iniciar")
-        m, s = divmod(max(0, self._pomo_secs), 60)
-        self.pomo_lbl.set_text(f"{m:02d}:{s:02d}")
-        return True
